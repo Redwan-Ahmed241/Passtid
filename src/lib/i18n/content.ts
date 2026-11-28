@@ -8,8 +8,7 @@ const en = {
   home: {
     heroTitle: "Get your Swedish appointment in London.",
     heroLead: "Tell us the days you can attend. We watch the Swedish embassy's London calendar around the clock, then alert you or book the first slot that fits.",
-    startBooking: "Start booking",
-    openBooking: "Open booking",
+    openBooking: "Book",
     points: ["Passports, ID cards and coordination numbers", "Checked around the clock", "Times in London time"],
     howTitle: "How Passtid finds your appointment",
     steps: [
@@ -135,8 +134,7 @@ const sv: Content = {
   home: {
     heroTitle: "Få din svenska tid i London.",
     heroLead: "Berätta vilka dagar du kan komma. Vi bevakar svenska ambassadens kalender i London dygnet runt och aviserar dig eller bokar den första tiden som passar.",
-    startBooking: "Starta bokning",
-    openBooking: "Öppna bokning",
+    openBooking: "Boka",
     points: ["Pass, ID-kort och samordningsnummer", "Bevakas dygnet runt", "Tider i Londontid"],
     howTitle: "Så hittar Passtid din tid",
     steps: [
