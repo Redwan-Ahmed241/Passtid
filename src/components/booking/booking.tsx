@@ -13,7 +13,7 @@ import { formatPrice } from "@/lib/plans";
 import { LOCALES, useI18n } from "@/lib/i18n";
 import { site } from "@/lib/site";
 import type { TranslationKey } from "@/lib/i18n/translations";
-import { EMAIL_RE, isComplete } from "@/lib/applicants";
+import { EMAIL_RE, canSaveDraft, isComplete } from "@/lib/applicants";
 import { defaultRequest } from "@/lib/defaults";
 import {
   SYSTEMS,
@@ -186,7 +186,8 @@ function BookingFlow() {
 
   // Autosave once the window is valid and something changed. People and email may still be a draft.
   useEffect(() => {
-    if (!draft || !savedReq || sameRequest(draft, savedReq) || validateWindow(draft.window).length) return;
+    // Half-typed values wait: the server refuses them.
+    if (!draft || !savedReq || sameRequest(draft, savedReq) || validateWindow(draft.window).length || !canSaveDraft(draft)) return;
     const t = setTimeout(() => {
       api.saveRequest(system, draft).then(
         () => setSaved((s) => ({ ...s, [system]: draft })),
