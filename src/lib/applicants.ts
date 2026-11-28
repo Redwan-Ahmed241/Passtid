@@ -11,7 +11,12 @@ import { MAX_PERSONS, SYSTEM_INFO, type BookingRequest, type Person, type System
 
 /** Plain ASCII addresses only: no quotes, spaces, "?" or "&", so an email can never carry extra mailto or header content. */
 export const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
-export const PERSONAL_NUMBER_RE = /^[A-Za-z0-9][A-Za-z0-9\- ]{4,23}$/;
+/**
+ * A Swedish personal or coordination number: a birth date (YYMMDD or YYYYMMDD) and four digits.
+ * A coordination number has 60 added to the day. The check digit is not verified, as a few real
+ * numbers do not pass it.
+ */
+export const PERSONAL_NUMBER_RE = /^(?:(?:18|19|20)\d{2}|\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]|6[1-9]|[78]\d|9[01])[-+ ]?\d{4}$/;
 export const PHONE_RE = /^\+?[0-9][0-9 ()\-]{6,22}$/;
 export const NAME_RE = /^[\p{L}][\p{L}\p{M}'’ .\-]{0,59}$/u;
 
@@ -42,7 +47,7 @@ export function validatePerson(system: SystemId, p: Person, i: number): Applican
   if (SYSTEM_INFO[system].identifier === "personalNumber") {
     if (!p.personalNumber.trim()) add("personalNumber", "Enter a personal (security) number.", "errPersonal");
     else if (!PERSONAL_NUMBER_RE.test(p.personalNumber.trim())) {
-      add("personalNumber", "A personal number is 5 to 24 letters, digits or hyphens.", "errPersonalFmt");
+      add("personalNumber", "A personal number is 10 or 12 digits.", "errPersonalFmt");
     }
   } else if (!p.phone.trim()) {
     add("phone", "Enter a phone number.", "errPhone");
@@ -61,6 +66,18 @@ export function validateApplicants(system: SystemId, persons: Person[], email: s
   if (!email.trim()) issues.push({ field: "email", message: "Enter a contact email.", key: "errEmail" });
   else if (!EMAIL_RE.test(email.trim())) issues.push({ field: "email", message: "Enter a valid email address.", key: "errEmailInvalid" });
   return issues;
+}
+
+/**
+ * Whether a half-filled form can be stored: empty fields are fine, anything typed must be well formed.
+ * The server applies the same rule, so saving earlier would only be refused.
+ */
+export function canSaveDraft(r: Pick<BookingRequest, "persons" | "email">): boolean {
+  const ok = (value: string, re: RegExp) => !value.trim() || re.test(value.trim());
+  return (
+    ok(r.email, EMAIL_RE) &&
+    r.persons.every((p) => ok(p.firstName, NAME_RE) && ok(p.lastName, NAME_RE) && ok(p.personalNumber, PERSONAL_NUMBER_RE) && ok(p.phone, PHONE_RE))
+  );
 }
 
 export function isComplete(system: SystemId, r: Pick<BookingRequest, "persons" | "email">): boolean {

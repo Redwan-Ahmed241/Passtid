@@ -23,7 +23,7 @@ export const SECTIONS: TextSection[] = [
     title: "Top of the page",
     about: "The headline, the text under it and the first buttons visitors see.",
     href: "/",
-    prefixes: ["c.home.heroTitle", "c.home.heroLead", "c.home.startBooking", "c.home.openBooking", "c.home.points."],
+    prefixes: ["c.home.heroTitle", "c.home.heroLead", "c.home.openBooking", "c.home.points."],
   },
   { id: "home-how", group: "Home page", title: "How it works", about: "The three steps.", href: "/#how", prefixes: ["c.home.howTitle", "c.home.steps."] },
   {
@@ -165,7 +165,7 @@ const HOME: Record<string, string> = {
   heroTitle: "Main headline",
   heroLead: "Text under the headline",
   startBooking: "Button: start booking",
-  openBooking: "Button: open booking (signed-in visitors)",
+  openBooking: "Button: open booking",
   howTitle: "Section heading",
   priceTitle: "Section heading",
   priceLabel: "Row name: price",
