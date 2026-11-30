@@ -106,7 +106,15 @@ export interface BookingRequest {
   window: BookingWindow;
 }
 
-export interface RequestResponse {
+/** What has been paid for compared with the party on a request. */
+export interface PartyStatus {
+  /** The live plan that covers only five people, if one limits this party. */
+  limit: PlanId | null;
+  /** Automatic booking was paid for fewer people than are saved, so the bot is waiting. */
+  held: boolean;
+}
+
+export interface RequestResponse extends Partial<PartyStatus> {
   request: BookingRequest;
   updatedAt: string | null;
   /** True when persons and email are complete, so a booking can be started. */
@@ -242,7 +250,19 @@ export interface AdminCustomer {
   bookings: Booking[];
 }
 
+/** A payment an administrator has to act on. */
+export interface PaymentIssue {
+  email: string;
+  system: SystemId;
+  plan: PlanId;
+  kind: "held" | "unneeded_topup" | "orphan_topup";
+  /** The Stripe subscription to look for, where there is one. */
+  subscriptionId: string | null;
+  createdAt: string;
+}
+
 export interface AdminOverview {
+  paymentIssues: PaymentIssue[];
   customers: AdminCustomer[];
   tickets: Ticket[];
   feedback: AdminFeedback[];
@@ -310,6 +330,10 @@ export interface AlertsResponse {
 }
 
 export interface ConfirmResponse {
+  /** True for a second payment that only raises the number of people from five to ten. */
+  extra?: boolean;
+  /** Automatic booking was paid, but more people are saved than the payment covers. */
+  held?: boolean;
   plan: PlanId;
   system: SystemId;
   /** Set for the auto-book plan: the booking that was started. */

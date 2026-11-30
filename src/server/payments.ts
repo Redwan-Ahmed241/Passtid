@@ -12,7 +12,7 @@
  * a test key, a test checkout session and a test webhook event are all refused.
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { planFor } from "@/lib/plans";
+import { planFor, type Groups } from "@/lib/plans";
 import type { PlanId, SystemId } from "@/lib/types";
 import { ApiError } from "./errors";
 
@@ -64,6 +64,10 @@ export interface CheckoutIntent {
   plan: PlanId;
   /** Slot the auto-book plan was bought for, if one was open at the time. */
   slot: string | null;
+  /** How many groups of five this payment is for. */
+  groups?: Groups;
+  /** A top-up: one more group on a plan already bought. */
+  extra?: boolean;
 }
 
 const PRODUCT_NAME: Record<PlanId, string> = {
@@ -74,12 +78,16 @@ const PRODUCT_NAME: Record<PlanId, string> = {
 /** Start a payment and return the URL to send the browser to. */
 export async function createCheckout(intent: CheckoutIntent, origin: string): Promise<{ url: string; demo: boolean }> {
   const plan = planFor(intent.plan);
+  const groups: Groups = intent.groups === 2 ? 2 : 1;
+  // A top-up buys one more group, whatever the size of the party.
+  const amountCents = plan.amountCents * (intent.extra ? 1 : groups);
+  const name = PRODUCT_NAME[intent.plan] + (intent.extra ? " (5 more people)" : groups === 2 ? " (6 to 10 people)" : "");
   // The plan travels with the customer, so coming back never switches them to the other one.
   const back = `${origin}/booking?system=${intent.system}&plan=${intent.plan}`;
 
   if (isDemoPayments()) {
     const id = `${DEMO_PREFIX}${randomUUID()}`;
-    const meta = Buffer.from(JSON.stringify({ ...intent, amountCents: plan.amountCents }), "utf8").toString("base64url");
+    const meta = Buffer.from(JSON.stringify({ ...intent, amountCents }), "utf8").toString("base64url");
     return { url: `${back}&checkout=success&session_id=${id}.${meta}`, demo: true };
   }
 
@@ -91,8 +99,10 @@ export async function createCheckout(intent: CheckoutIntent, origin: string): Pr
     customer_email: intent.email,
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": plan.currency,
-    "line_items[0][price_data][unit_amount]": String(plan.amountCents),
-    "line_items[0][price_data][product_data][name]": PRODUCT_NAME[intent.plan],
+    "line_items[0][price_data][unit_amount]": String(amountCents),
+    "line_items[0][price_data][product_data][name]": name,
+    "metadata[groups]": String(groups),
+    "metadata[extra]": intent.extra ? "1" : "",
     "metadata[user_id]": intent.userId,
     "metadata[system]": intent.system,
     "metadata[plan]": intent.plan,
@@ -133,8 +143,11 @@ function paidFromSession(s: StripeSession, expectedUserId: string | null): PaidS
   const system = m.system === "passport" || m.system === "coordination_number" ? m.system : null;
   if (s.payment_status !== "paid" || !m.user_id || !plan || !system) throw invalid();
   if (expectedUserId && m.user_id !== expectedUserId) throw invalid();
-  if (s.amount_total !== planFor(plan).amountCents || s.currency !== "gbp") throw invalid();
-  return { sessionId: s.id, userId: m.user_id, email: s.customer_email ?? "", system, plan, slot: m.slot || null, subscriptionId: s.subscription ?? null };
+  // The metadata was written by this server, so it says what the customer was asked to pay.
+  const groups: Groups = m.groups === "2" ? 2 : 1;
+  const extra = m.extra === "1";
+  if (s.amount_total !== planFor(plan).amountCents * (extra ? 1 : groups) || s.currency !== "gbp") throw invalid();
+  return { sessionId: s.id, userId: m.user_id, email: s.customer_email ?? "", system, plan, groups, extra, slot: m.slot || null, subscriptionId: s.subscription ?? null };
 }
 
 /** Check that a returned session really was paid by this user, for this plan, at the current price. */

@@ -96,7 +96,7 @@ const en: Record<LegalId, LegalDoc> = {
       {
         h: "Plans and payment",
         p: [
-          "The price of each plan is shown before you pay, and payment is taken through Stripe. Automatic booking is charged once. Telegram alerts are charged every month until cancelled; to cancel them, write to {email}. A plan covers the service you chose for the people and dates you entered.",
+          "The price of each plan is shown before you pay, and payment is taken through Stripe. Automatic booking is charged once. Telegram alerts are charged every month until cancelled; to cancel them, write to {email}. A plan covers the service you chose for the people and dates you entered. The price covers up to 5 people; for 6 to 10 people it is charged twice.",
           "If we cannot provide the service you paid for, contact us at {email} and we will find a fair solution, including a refund where appropriate. This does not affect your legal rights as a consumer.",
         ],
       },
@@ -203,7 +203,7 @@ const sv: Record<LegalId, LegalDoc> = {
       {
         h: "Tjänster och betalning",
         p: [
-          "Priset för varje tjänst visas innan du betalar, och betalningen sker via Stripe. Automatisk bokning betalas en gång. Telegram-notiser betalas varje månad tills de sägs upp; vill du säga upp dem, skriv till {email}. Tjänsten gäller det du valt för de personer och datum du angett.",
+          "Priset för varje tjänst visas innan du betalar, och betalningen sker via Stripe. Automatisk bokning betalas en gång. Telegram-notiser betalas varje månad tills de sägs upp; vill du säga upp dem, skriv till {email}. Tjänsten gäller det du valt för de personer och datum du angett. Priset gäller upp till 5 personer; för 6 till 10 personer debiteras det två gånger.",
           "Om vi inte kan leverera tjänsten du betalat för, kontakta oss på {email} så hittar vi en rimlig lösning, inklusive återbetalning när det är lämpligt. Det påverkar inte dina lagstadgade rättigheter som konsument.",
         ],
       },

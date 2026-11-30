@@ -16,6 +16,11 @@ export function planFor(id: PlanId): Plan {
   return { id, amountCents, currency: "gbp", interval: INTERVALS[id] };
 }
 
+/** One price covers this many people. A larger party (up to MAX_PERSONS) pays it twice. */
+export const GROUP_SIZE = 5;
+export type Groups = 1 | 2;
+export const groupsFor = (people: number): Groups => (people > GROUP_SIZE ? 2 : 1);
+
 /** "£4", or "£4/mo" when the plan renews and a localised suffix is given. */
 export function formatPrice(plan: Pick<Plan, "amountCents"> & { interval?: Plan["interval"] }, perMonth?: string): string {
   const pounds = plan.amountCents / 100;

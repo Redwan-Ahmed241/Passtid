@@ -10,7 +10,7 @@ import { BottomCta, HeroActions } from "./home-cta";
 import { LogoMark } from "./brand";
 
 export function HomeView({ prices, monthly }: { prices: Record<PlanId, string>; monthly: Record<PlanId, boolean> }) {
-  const { c } = useI18n();
+  const { c, t } = useI18n();
   const h = c.home;
   return (
     <>
@@ -55,6 +55,7 @@ export function HomeView({ prices, monthly }: { prices: Record<PlanId, string>; 
       {/* Price: two passports */}
       <section id="price" aria-labelledby="price-h" className="mx-auto max-w-5xl scroll-mt-24 border-t border-line px-4 py-14 sm:px-6 lg:px-8">
         <h2 id="price-h" className="text-2xl font-bold text-ink sm:text-3xl">{h.priceTitle}</h2>
+        <p className="mt-2 text-sm text-muted">{t("groupNote")}</p>
         <div className="mt-8 grid max-w-3xl gap-6">
           {(["notify", "autobook"] as const).map((id) => (
             <PassportCard key={id} id={id} price={prices[id]} monthly={monthly[id]} featured={id === "autobook"} />
