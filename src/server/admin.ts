@@ -12,6 +12,7 @@ import {
   type Booking,
   type BookingRequest,
   type BookingStatus,
+  type PaymentIssue,
   type ReleaseReason,
   type RequestResponse,
   type SystemId,
@@ -25,7 +26,7 @@ import { isUniqueViolation, query, transaction } from "./db";
 import { adminFeedback } from "./feedback";
 import { ApiError } from "./errors";
 import { paidSessionPattern } from "./payments";
-import { assertBookingId, blankRequest, cancelBooking } from "./store";
+import { assertBookingId, blankRequest, cancelBooking, lockParty, releaseHeld } from "./store";
 import { site } from "@/lib/site";
 
 /* ------------------------------------------------------------------ */
@@ -297,7 +298,27 @@ export async function adminOverview(): Promise<AdminOverview> {
       bookings: bookings.filter((b) => b.user_id === u.id).map(toBooking),
     });
   }
-  return { customers, tickets: ticketRows.map(toTicket), feedback: await adminFeedback() };
+  return { customers, tickets: ticketRows.map(toTicket), feedback: await adminFeedback(), paymentIssues: await paymentIssues() };
+}
+
+/** Held bookings and top-ups that need refunding or cancelling in Stripe. */
+async function paymentIssues(): Promise<PaymentIssue[]> {
+  const rows = await query<{ email: string; system: SystemId; plan: string; attention: PaymentIssue["kind"] | null; subscription: string | null; created_at: Date }>(
+    `select u.email, p.system, p.plan, p.result->>'attention' as attention, p.result->>'subscriptionId' as subscription, p.created_at
+       from payments p join users u on u.id = p.user_id
+      where p.session_id like $1 and p.plan <> 'notify_extra_ended'
+        and (p.result->>'held' = 'true' or p.result->>'attention' is not null)
+      order by p.created_at desc`,
+    [paidSessionPattern()],
+  );
+  return rows.map((r) => ({
+    email: r.email,
+    system: r.system,
+    plan: r.plan.startsWith("notify") ? "notify" : "autobook",
+    kind: r.attention ?? "held",
+    subscriptionId: r.subscription,
+    createdAt: r.created_at.toISOString(),
+  }));
 }
 
 /** `seenAt` is the version the administrator edited (null if nothing was saved), so newer details are kept. */
@@ -305,14 +326,20 @@ export async function adminSaveRequest(userId: string, system: SystemId, request
   const [exists] = await query<{ one: number }>("select 1 as one from users where id = $1", [userId]);
   if (!exists) throw new ApiError(404, "customer_not_found", "No such customer.");
   // One guarded statement, so a customer saving at the same moment cannot slip in between.
-  const [row] = await query<{ updated_at: Date }>(
-    seenAt === null
-      ? `insert into booking_requests (user_id, system, request) values ($1, $2, $3)
-         on conflict (user_id, system) do nothing returning updated_at`
-      : `update booking_requests set request = $3, updated_at = now()
-          where user_id = $1 and system = $2 and date_trunc('milliseconds', updated_at) = $4::timestamptz returning updated_at`,
-    seenAt === null ? [userId, system, JSON.stringify(request)] : [userId, system, JSON.stringify(request), seenAt],
-  );
+  const row = await transaction(async (client) => {
+    await lockParty(client, userId, system);
+    const { rows: [saved] } = await client.query<{ updated_at: Date }>(
+      seenAt === null
+        ? `insert into booking_requests (user_id, system, request) values ($1, $2, $3)
+           on conflict (user_id, system) do nothing returning updated_at`
+        : `update booking_requests set request = $3, updated_at = now()
+            where user_id = $1 and system = $2 and date_trunc('milliseconds', updated_at) = $4::timestamptz returning updated_at`,
+      seenAt === null ? [userId, system, JSON.stringify(request)] : [userId, system, JSON.stringify(request), seenAt],
+    );
+    // Reducing a held party to what was paid for starts its booking.
+    if (saved) await releaseHeld(client, userId, system, request.persons.length);
+    return saved;
+  });
   if (!row) throw new ApiError(409, "request_changed", "The customer's details changed while you were editing. Refresh and try again.");
   return { request, updatedAt: row.updated_at.toISOString(), complete: isComplete(system, request) };
 }

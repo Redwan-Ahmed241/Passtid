@@ -73,7 +73,7 @@ export const SECTIONS: TextSection[] = [
     title: "3. Customer details",
     about: "Names, numbers and the contact email, with their error messages.",
     href: "/booking",
-    keys: "yourDetails personN removePersonN firstName lastName personalNumber personalHint phoneNumber phoneHint addPerson maxN contactEmail nameMissing errFirstName errFirstNameChars errLastName errLastNameChars errPersonal errPersonalFmt errPhone errPhoneFmt errPersons errEmail errEmailInvalid",
+    keys: "yourDetails personN removePersonN firstName lastName personalNumber personalHint phoneNumber phoneHint addPerson maxN contactEmail nameMissing errFirstName errFirstNameChars errLastName errLastNameChars errPersonal errPersonalDate errPhone errPhoneFmt errPersons errEmail errEmailInvalid",
   },
   {
     id: "book-pay",
@@ -81,7 +81,7 @@ export const SECTIONS: TextSection[] = [
     title: "4. Review and payment",
     about: "The summary, the choice of plan, consent and payment messages.",
     href: "/booking",
-    keys: "reviewBooking summaryTitle rowName rowEmail rowApplicants rowDates rowPlan planTitle planAutoName planAutoDesc planNotifyName planNotifyDesc perMonth gdpr gdprAnd tickBox confirmBooking queuing payAccount payAuto payNotify securePay payConfirming payConfirmed payCancelled payFail loadPlansFail",
+    keys: "reviewBooking summaryTitle rowName rowEmail rowApplicants rowDates rowPlan planTitle planAutoName planAutoDesc planNotifyName planNotifyDesc perMonth gdpr gdprAnd tickBox confirmBooking queuing payAccount payAuto payNotify securePay payConfirming payConfirmed payCancelled payFail loadPlansFail groupNote groupNeeded groupPay groupDone groupHeld groupReleased",
   },
   {
     id: "book-slots",

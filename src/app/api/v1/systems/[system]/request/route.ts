@@ -1,5 +1,5 @@
 import { isSystemId } from "@/lib/types";
-import { getRequest, saveRequest } from "@/server/store";
+import { getRequest, partyStatus, saveRequest } from "@/server/store";
 import { errorJson, handle, json, parseBookingRequest, requireUser, readJson } from "@/server/http";
 
 type Ctx = { params: Promise<{ system: string }> };
@@ -10,7 +10,7 @@ export async function GET(request: Request, { params }: Ctx) {
   return handle(async () => {
     const user = await requireUser(request);
     if (!isSystemId(system)) return errorJson(404, "unknown_system", `Unknown system “${system}”.`);
-    return json(await getRequest(user.id, system, user.email));
+    return json({ ...(await getRequest(user.id, system, user.email)), ...(await partyStatus(user.id, system)) });
   });
 }
 

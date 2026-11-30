@@ -18,6 +18,7 @@ export function GET() {
 ## Plans
 - Alerts: ${formatPrice(planFor("notify"))} a month. A Telegram message when a slot matches; you book it yourself.
 - Automatic booking: ${formatPrice(planFor("autobook"))} once. We book the earliest slot that fits, for 1 to 10 people.
+- Both prices cover up to 5 people; 6 to 10 people cost double.
 - A slot or a successful booking cannot be guaranteed.
 
 ## Pages

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import { api, ApiRequestError } from "@/lib/api";
 import { SYSTEM_INFO } from "@/lib/types";
-import type { AdminCustomer, AdminOverview, Booking, BookingRequest, BookingStatus, SystemId, Ticket, TicketCategory } from "@/lib/types";
+import type { AdminCustomer, AdminOverview, Booking, BookingRequest, BookingStatus, PaymentIssue, SystemId, Ticket, TicketCategory } from "@/lib/types";
 import { addDays, embassyToday, formatDayShort } from "@/lib/time";
 import { describeWindow } from "@/lib/window";
 import { useMe } from "../auth/use-me";
@@ -101,6 +101,8 @@ export function AdminPanel() {
         <p role="alert" className="mt-6 rounded-lg border border-hot-line bg-hot-bg px-4 py-2.5 text-sm text-hot">{error}</p>
       )}
 
+      {!!data?.paymentIssues.length && <PaymentIssues items={data.paymentIssues} />}
+
       <div className="mt-6">
         {textsOpened && (
           <div hidden={tab !== "texts"}>
@@ -118,6 +120,33 @@ export function AdminPanel() {
         )}
       </div>
     </div>
+  );
+}
+
+const ISSUE_TEXT: Record<PaymentIssue["kind"], string> = {
+  held: "Booking is waiting: more people are saved than were paid for. The customer pays the price once more, or the list is cut to 5.",
+  unneeded_topup: "A top-up added nothing (paid twice, or too late). Refund it in Stripe, and cancel it if it is a subscription.",
+  orphan_topup: "Alerts were cancelled but their top-up still bills every month. Cancel that subscription in Stripe.",
+};
+
+/** Money that needs a person: nothing here is refunded or cancelled automatically. */
+function PaymentIssues({ items }: { items: PaymentIssue[] }) {
+  return (
+    <section aria-label="Payments to check" className="mt-6 rounded-lg border border-hot-line bg-hot-bg px-4 py-3 text-sm">
+      <h2 className="font-semibold text-hot">Payments to check ({items.length})</h2>
+      <ul className="mt-2 space-y-2">
+        {items.map((i) => (
+          <li key={`${i.email}|${i.system}|${i.kind}|${i.createdAt}`} className="break-words text-ink">
+            <span className="font-semibold">{i.email}</span> · {SYSTEM_INFO[i.system].short} · {i.plan === "notify" ? "alerts" : "automatic booking"} ·{" "}
+            {when(i.createdAt)}
+            <span className="block text-ink-2">
+              {ISSUE_TEXT[i.kind]}
+              {i.subscriptionId ? ` Subscription ${i.subscriptionId}.` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

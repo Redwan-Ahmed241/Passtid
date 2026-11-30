@@ -47,7 +47,7 @@ export function validatePerson(system: SystemId, p: Person, i: number): Applican
   if (SYSTEM_INFO[system].identifier === "personalNumber") {
     if (!p.personalNumber.trim()) add("personalNumber", "Enter a personal (security) number.", "errPersonal");
     else if (!PERSONAL_NUMBER_RE.test(p.personalNumber.trim())) {
-      add("personalNumber", "A personal number is 10 or 12 digits.", "errPersonalFmt");
+      add("personalNumber", "Start with the birth date (YYYYMMDD), then four digits.", "errPersonalDate");
     }
   } else if (!p.phone.trim()) {
     add("phone", "Enter a phone number.", "errPhone");
