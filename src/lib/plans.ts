@@ -1,11 +1,11 @@
 import type { Plan, PlanId } from "./types";
 
 /**
- * Plan prices in pence. Alerts are £4 a month, automatic booking is £30 once. Both are
+ * Plan prices in pence. Alerts are £4 a month, automatic booking is £12.87 once. Both are
  * overridable without a code change: PLAN_NOTIFY_CENTS and PLAN_AUTOBOOK_CENTS (the names
  * keep "CENTS" for compatibility; the unit is pence).
  */
-const DEFAULTS: Record<PlanId, number> = { notify: 400, autobook: 3000 };
+const DEFAULTS: Record<PlanId, number> = { notify: 400, autobook: 1287 };
 const ENV_KEYS: Record<PlanId, string> = { notify: "PLAN_NOTIFY_CENTS", autobook: "PLAN_AUTOBOOK_CENTS" };
 const INTERVALS: Record<PlanId, Plan["interval"]> = { notify: "month", autobook: null };
 
