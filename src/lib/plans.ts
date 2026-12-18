@@ -5,7 +5,7 @@ import type { Plan, PlanId } from "./types";
  * overridable without a code change: PLAN_NOTIFY_CENTS and PLAN_AUTOBOOK_CENTS (the names
  * keep "CENTS" for compatibility; the unit is pence).
  */
-const DEFAULTS: Record<PlanId, number> = { notify: 400, autobook: 1287 };
+export const DEFAULTS: Record<PlanId, number> = { notify: 400, autobook: 1287 };
 const ENV_KEYS: Record<PlanId, string> = { notify: "PLAN_NOTIFY_CENTS", autobook: "PLAN_AUTOBOOK_CENTS" };
 const INTERVALS: Record<PlanId, Plan["interval"]> = { notify: "month", autobook: null };
 
@@ -20,6 +20,16 @@ export function planFor(id: PlanId): Plan {
 export const GROUP_SIZE = 5;
 export type Groups = 1 | 2;
 export const groupsFor = (people: number): Groups => (people > GROUP_SIZE ? 2 : 1);
+
+/** What one checkout costs: the price once per group of five, or once for a top-up. */
+export const chargeCents = (plan: Pick<Plan, "amountCents">, groups: Groups, extra: boolean): number =>
+  plan.amountCents * (extra ? 1 : groups);
+
+/** The amount quoted when a session was created, if it is a sane one. A price change never strands a session opened before it. */
+export function quotedCents(raw: unknown): number | null {
+  const n = Number(raw);
+  return typeof raw === "string" && Number.isInteger(n) && n >= 50 && n <= 200_000 ? n : null;
+}
 
 /** "£4", or "£4/mo" when the plan renews and a localised suffix is given. */
 export function formatPrice(plan: Pick<Plan, "amountCents"> & { interval?: Plan["interval"] }, perMonth?: string): string {

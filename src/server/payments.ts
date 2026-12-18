@@ -12,7 +12,7 @@
  * a test key, a test checkout session and a test webhook event are all refused.
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { planFor, type Groups } from "@/lib/plans";
+import { chargeCents, planFor, quotedCents, type Groups } from "@/lib/plans";
 import type { PlanId, SystemId } from "@/lib/types";
 import { ApiError } from "./errors";
 
@@ -80,7 +80,7 @@ export async function createCheckout(intent: CheckoutIntent, origin: string): Pr
   const plan = planFor(intent.plan);
   const groups: Groups = intent.groups === 2 ? 2 : 1;
   // A top-up buys one more group, whatever the size of the party.
-  const amountCents = plan.amountCents * (intent.extra ? 1 : groups);
+  const amountCents = chargeCents(plan, groups, !!intent.extra);
   const name = PRODUCT_NAME[intent.plan] + (intent.extra ? " (5 more people)" : groups === 2 ? " (6 to 10 people)" : "");
   // The plan travels with the customer, so coming back never switches them to the other one.
   const back = `${origin}/booking?system=${intent.system}&plan=${intent.plan}`;
@@ -102,6 +102,7 @@ export async function createCheckout(intent: CheckoutIntent, origin: string): Pr
     "line_items[0][price_data][unit_amount]": String(amountCents),
     "line_items[0][price_data][product_data][name]": name,
     "metadata[groups]": String(groups),
+    "metadata[amount_cents]": String(amountCents),
     "metadata[extra]": intent.extra ? "1" : "",
     "metadata[user_id]": intent.userId,
     "metadata[system]": intent.system,
@@ -146,7 +147,10 @@ function paidFromSession(s: StripeSession, expectedUserId: string | null): PaidS
   // The metadata was written by this server, so it says what the customer was asked to pay.
   const groups: Groups = m.groups === "2" ? 2 : 1;
   const extra = m.extra === "1";
-  if (s.amount_total !== planFor(plan).amountCents * (extra ? 1 : groups) || s.currency !== "gbp") throw invalid();
+  // The price quoted when the session was opened, so a price change never strands a customer who paid at the old one.
+  // Only this server can create a session with this key, so the metadata is ours; sessions without it use today's price.
+  const expected = quotedCents(m.amount_cents) ?? chargeCents(planFor(plan), groups, extra);
+  if (s.amount_total !== expected || s.currency !== "gbp") throw invalid();
   return { sessionId: s.id, userId: m.user_id, email: s.customer_email ?? "", system, plan, groups, extra, slot: m.slot || null, subscriptionId: s.subscription ?? null };
 }
 
