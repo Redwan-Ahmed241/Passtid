@@ -96,7 +96,7 @@ const en: Record<LegalId, LegalDoc> = {
       {
         h: "Plans and payment",
         p: [
-          "The price of each plan is shown before you pay, and payment is taken through Stripe. Automatic booking is charged once. Telegram alerts are charged every month until cancelled; to cancel them, write to {email}. A plan covers the service you chose for the people and dates you entered. The price covers up to 5 people; for 6 to 10 people it is charged twice.",
+          "The price of each plan is shown before you pay, and payment is taken through Stripe. Automatic booking is charged once, per person. Telegram alerts are charged every month until cancelled; to cancel them, write to {email}. A plan covers the service you chose for the people and dates you entered. The alerts price covers up to 5 people; for 6 to 10 people it is charged twice.",
           "If we cannot provide the service you paid for, contact us at {email} and we will find a fair solution, including a refund where appropriate. This does not affect your legal rights as a consumer.",
         ],
       },

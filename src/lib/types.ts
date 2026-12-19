@@ -108,8 +108,10 @@ export interface BookingRequest {
 
 /** What has been paid for compared with the party on a request. */
 export interface PartyStatus {
-  /** The live plan that covers only five people, if one limits this party. */
+  /** The live plan that covers fewer than ten people, if one limits this party. */
   limit: PlanId | null;
+  /** How many people the live automatic booking covers, if there is one. */
+  paid: number | null;
   /** Automatic booking was paid for fewer people than are saved, so the bot is waiting. */
   held: boolean;
 }
@@ -334,6 +336,8 @@ export interface ConfirmResponse {
   extra?: boolean;
   /** Automatic booking was paid, but more people are saved than the payment covers. */
   held?: boolean;
+  /** Automatic booking: how many people the payment covers. */
+  people?: number;
   plan: PlanId;
   system: SystemId;
   /** Set for the auto-book plan: the booking that was started. */

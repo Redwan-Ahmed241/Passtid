@@ -124,7 +124,7 @@ export function AdminPanel() {
 }
 
 const ISSUE_TEXT: Record<PaymentIssue["kind"], string> = {
-  held: "Booking is waiting: more people are saved than were paid for. The customer pays the price once more, or the list is cut to 5.",
+  held: "Booking is waiting: more people are saved than were paid for. The customer pays for the extra people, or the list is cut to what was paid for.",
   unneeded_topup: "A top-up added nothing (paid twice, or too late). Refund it in Stripe, and cancel it if it is a subscription.",
   orphan_topup: "Alerts were cancelled but their top-up still bills every month. Cancel that subscription in Stripe.",
 };

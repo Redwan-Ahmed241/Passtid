@@ -16,14 +16,25 @@ export function planFor(id: PlanId): Plan {
   return { id, amountCents, currency: "gbp", interval: INTERVALS[id] };
 }
 
-/** One price covers this many people. A larger party (up to MAX_PERSONS) pays it twice. */
+/** One alerts price covers this many people. A larger party (up to MAX_PERSONS) pays it twice. */
 export const GROUP_SIZE = 5;
 export type Groups = 1 | 2;
 export const groupsFor = (people: number): Groups => (people > GROUP_SIZE ? 2 : 1);
 
-/** What one checkout costs: the price once per group of five, or once for a top-up. */
+/** Automatic booking is priced per person: the price once for every person the payment covers. */
+export const perPersonCents = (plan: Pick<Plan, "amountCents">, people: number): number => plan.amountCents * people;
+
+/** Alerts: what one checkout costs, the price once per group of five, or once for a top-up. */
 export const chargeCents = (plan: Pick<Plan, "amountCents">, groups: Groups, extra: boolean): number =>
   plan.amountCents * (extra ? 1 : groups);
+
+/** What a paid session must have cost: the amount quoted when it was opened, else today's price for what it bought. */
+export function expectedCents(
+  plan: Pick<Plan, "amountCents">,
+  bought: { quoted: number | null; people?: number; groups: Groups; extra: boolean },
+): number {
+  return bought.quoted ?? (bought.people ? perPersonCents(plan, bought.people) : chargeCents(plan, bought.groups, bought.extra));
+}
 
 /** The amount quoted when a session was created, if it is a sane one. A price change never strands a session opened before it. */
 export function quotedCents(raw: unknown): number | null {

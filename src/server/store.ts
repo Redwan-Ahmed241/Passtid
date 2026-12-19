@@ -167,10 +167,10 @@ export async function createBooking(system: SystemId, slot: string, userId: stri
         throw new ApiError(422, "incomplete_details", "Complete the people and email details for this service before booking.");
       }
       // A queued booking is what the bot acts on, so only a paid automatic-booking plan may create one.
-      const groups = await boughtGroups(userId, system, "autobook", run);
-      if (!groups) throw new ApiError(402, "payment_required", "Buy automatic booking for this service before booking.");
-      // This would use that payment again, whether or not it was still live.
-      if (saved.request.persons.length > GROUP_SIZE && groups !== 2) throw groupRequired("autobook");
+      const covered = await boughtPeople(userId, system, "autobook", run);
+      if (!covered) throw new ApiError(402, "payment_required", "Buy automatic booking for this service before booking.");
+      // The payment covers this many people, whether or not it is still live.
+      if (saved.request.persons.length > covered) throw groupRequired("autobook", covered);
       const [exists] = await run<{ one: number }>("select 1 as one from slots where system = $1 and slot = $2", [system, slot]);
       if (!exists) throw new ApiError(404, "slot_not_found", "That slot is no longer offered by the site.");
 
@@ -264,13 +264,17 @@ export async function lockParty(client: PoolClient, userId: string, system: Syst
   await client.query("select pg_advisory_xact_lock(hashtext($1))", [`party:${userId}:${system}`]);
 }
 
-/** Groups of five bought by the newest payment for a plan: 0 = none, 1 = up to five people, 2 = up to ten. */
-async function boughtGroups(userId: string, system: SystemId, plan: PlanId, run: Run): Promise<0 | 1 | 2> {
-  const [base] = await run<{ groups: string | null; extra: boolean }>(
-    `select p.result->>'groups' as groups,
-            exists (select 1 from payments x
-                     where x.user_id = p.user_id and x.system = p.system and x.plan = p.plan || '_extra'
-                       and x.session_id like $4 and x.created_at >= p.created_at) as extra
+/**
+ * People covered by the newest payment for a plan, plus its top-ups: 0 = none, at most MAX_PERSONS.
+ * Automatic booking is paid per person and says how many in `people`; a payment from before that, and
+ * the alerts plan, cover five people per group, and a top-up without a count adds five.
+ */
+async function boughtPeople(userId: string, system: SystemId, plan: PlanId, run: Run): Promise<number> {
+  const [base] = await run<{ people: string | null; groups: string | null; extra: string }>(
+    `select p.result->>'people' as people, p.result->>'groups' as groups,
+            (select coalesce(sum(coalesce((x.result->>'people')::int, 5)), 0) from payments x
+              where x.user_id = p.user_id and x.system = p.system and x.plan = p.plan || '_extra'
+                and x.session_id like $4 and x.created_at >= p.created_at) as extra
        from payments p
       where p.user_id = $1 and p.system = $2 and p.plan = $3 and p.session_id like $4
         -- Cancelled alerts cover nobody.
@@ -281,7 +285,8 @@ async function boughtGroups(userId: string, system: SystemId, plan: PlanId, run:
     [userId, system, plan, paidSessionPattern()],
   );
   if (!base) return 0;
-  return base.groups === "2" || base.extra ? 2 : 1;
+  const own = base.people ? Number(base.people) : base.groups === "2" ? MAX_PERSONS : GROUP_SIZE;
+  return Math.min(MAX_PERSONS, own + Number(base.extra));
 }
 
 /** Automatic booking still owes something: waiting, held, stuck, or an appointment that has not passed. */
@@ -298,10 +303,10 @@ async function bookingLive(userId: string, system: SystemId, run: Run): Promise<
   return row.live;
 }
 
-/** As `boughtGroups`, but a used or cancelled plan counts as none: it limits nobody and takes no top-up. */
-export async function paidGroups(userId: string, system: SystemId, plan: PlanId, run: Run = query): Promise<0 | 1 | 2> {
+/** As `boughtPeople`, but a used or cancelled plan counts as none: it limits nobody and takes no top-up. */
+export async function paidPeople(userId: string, system: SystemId, plan: PlanId, run: Run = query): Promise<number> {
   if (plan === "autobook" && !(await bookingLive(userId, system, run))) return 0;
-  return boughtGroups(userId, system, plan, run);
+  return boughtPeople(userId, system, plan, run);
 }
 
 /**
@@ -309,22 +314,22 @@ export async function paidGroups(userId: string, system: SystemId, plan: PlanId,
  * the alerts plan does. Nobody without a live plan is limited: checkout charges them for their party.
  */
 export async function partyStatus(userId: string, system: SystemId, run: Run = query): Promise<PartyStatus> {
-  const auto = await paidGroups(userId, system, "autobook", run);
+  const auto = await paidPeople(userId, system, "autobook", run);
   const plan: PlanId = auto ? "autobook" : "notify";
-  const groups = auto || (await paidGroups(userId, system, "notify", run));
+  const covered = auto || (await paidPeople(userId, system, "notify", run));
   const [held] = await run<{ one: number }>(
     "select 1 as one from payments where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3 and result->>'held' = 'true' limit 1",
     [userId, system, paidSessionPattern()],
   );
-  return { limit: groups === 1 ? plan : null, held: !!held };
+  return { limit: covered && covered < MAX_PERSONS ? plan : null, held: !!held, paid: auto || null };
 }
 
-const groupRequired = (plan: PlanId) =>
-  new ApiError(402, `group_required_${plan}`, `You paid for up to ${GROUP_SIZE} people. Pay once more to add up to ${MAX_PERSONS}.`);
+const groupRequired = (plan: PlanId, covered: number) =>
+  new ApiError(402, `group_required_${plan}`, `You paid for up to ${covered} people. Pay for the extra people to add up to ${MAX_PERSONS}.`);
 
 /** Start automatic booking that was held, once the party fits what was paid for. True if one started. */
 export async function releaseHeld(client: PoolClient, userId: string, system: SystemId, people: number): Promise<boolean> {
-  if (people > GROUP_SIZE && (await boughtGroups(userId, system, "autobook", runOn(client))) !== 2) return false;
+  if (people > (await boughtPeople(userId, system, "autobook", runOn(client)))) return false;
   const { rowCount } = await client.query(
     `update payments set result = (result - 'held') || '{"watching": true}'::jsonb
       where user_id = $1 and system = $2 and plan = 'autobook' and result->>'held' = 'true'`,
@@ -338,10 +343,10 @@ export async function saveRequest(userId: string, system: SystemId, request: Boo
   return transaction(async (client) => {
     await lockParty(client, userId, system);
     const run = runOn(client);
-    if (request.persons.length > GROUP_SIZE) {
-      const { limit } = await partyStatus(userId, system, run);
-      if (limit) throw groupRequired(limit);
-    }
+    const { limit, paid } = await partyStatus(userId, system, run);
+    // A live plan covers a number of people; the party may not outgrow it until the extra people are paid for.
+    const covered = limit === "autobook" ? (paid ?? 0) : GROUP_SIZE;
+    if (limit && request.persons.length > covered) throw groupRequired(limit, covered);
     const [row] = await run<{ updated_at: Date }>(
       `insert into booking_requests (user_id, system, request) values ($1, $2, $3)
        on conflict (user_id, system) do update set request = excluded.request, updated_at = now()
@@ -362,6 +367,8 @@ interface PaidInfo {
   plan: PlanId;
   groups?: Groups;
   extra?: boolean;
+  /** Automatic booking: how many people this payment covers. */
+  people?: number;
 }
 
 /** The bot link that connects an account to its alerts, when the bot username is configured. */
@@ -399,13 +406,14 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
     if (done) return done.result;
     await lockParty(client, userId, paid.system);
 
-    let result: ConfirmResponse & { groups?: Groups; subscriptionId?: string | null; attention?: "unneeded_topup" };
+    let result: ConfirmResponse & { groups?: Groups; people?: number; subscriptionId?: string | null; attention?: "unneeded_topup" };
     if (paid.extra) {
       // Coverage was checked when checkout opened, not when the money arrived: it may be paid twice.
-      const needed = (await paidGroups(userId, paid.system, paid.plan, runOn(client))) === 1;
+      const before = await paidPeople(userId, paid.system, paid.plan, runOn(client));
+      const needed = before > 0 && before < MAX_PERSONS;
       // Stored under its own plan name: the bot books once for every "autobook" row, and a second
       // alert subscription would send every message twice.
-      result = { plan: paid.plan, system: paid.system, booking: null, alert: null, watching: false, extra: true, subscriptionId: paid.subscriptionId ?? null, attention: needed ? undefined : "unneeded_topup" };
+      result = { plan: paid.plan, system: paid.system, booking: null, alert: null, watching: false, extra: true, ...(paid.people ? { people: paid.people } : {}), subscriptionId: paid.subscriptionId ?? null, attention: needed ? undefined : "unneeded_topup" };
     } else if (paid.plan === "notify") {
       const code = randomBytes(12).toString("hex");
       await client.query(
@@ -422,8 +430,9 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
         "select jsonb_array_length(request->'persons') as people from booking_requests where user_id = $1 and system = $2",
         [userId, paid.system],
       );
-      const held = (saved?.people ?? 1) > GROUP_SIZE * (paid.groups ?? 1);
-      result = { plan: "autobook", system: paid.system, booking: null, alert: null, watching: !held, groups: paid.groups ?? 1, held };
+      const people = paid.people ?? GROUP_SIZE * (paid.groups ?? 1);
+      const held = (saved?.people ?? 1) > people;
+      result = { plan: "autobook", system: paid.system, booking: null, alert: null, watching: !held, groups: paid.groups ?? 1, people, held };
     }
     await client.query("insert into payments (session_id, user_id, system, plan, result) values ($1, $2, $3, $4, $5)", [
       paid.sessionId,
@@ -433,7 +442,11 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
       JSON.stringify(result),
     ]);
     if (paid.extra) {
-      if (paid.plan === "autobook" && (await releaseHeld(client, userId, paid.system, MAX_PERSONS))) {
+      const { rows: [now] } = await client.query<{ people: number }>(
+        "select jsonb_array_length(request->'persons') as people from booking_requests where user_id = $1 and system = $2",
+        [userId, paid.system],
+      );
+      if (paid.plan === "autobook" && (await releaseHeld(client, userId, paid.system, now?.people ?? MAX_PERSONS))) {
         result.watching = true;
         await client.query("update payments set result = $2 where session_id = $1", [paid.sessionId, JSON.stringify(result)]);
       }
