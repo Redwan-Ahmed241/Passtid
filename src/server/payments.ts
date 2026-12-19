@@ -12,7 +12,8 @@
  * a test key, a test checkout session and a test webhook event are all refused.
  */
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { chargeCents, planFor, quotedCents, type Groups } from "@/lib/plans";
+import { chargeCents, expectedCents, perPersonCents, planFor, quotedCents, type Groups } from "@/lib/plans";
+import { MAX_PERSONS } from "@/lib/types";
 import type { PlanId, SystemId } from "@/lib/types";
 import { ApiError } from "./errors";
 
@@ -66,8 +67,10 @@ export interface CheckoutIntent {
   slot: string | null;
   /** How many groups of five this payment is for. */
   groups?: Groups;
-  /** A top-up: one more group on a plan already bought. */
+  /** A top-up: one more group of alerts, or more people on a plan already bought. */
   extra?: boolean;
+  /** Automatic booking is paid per person: how many people this payment covers. */
+  people?: number;
 }
 
 const PRODUCT_NAME: Record<PlanId, string> = {
@@ -80,8 +83,13 @@ export async function createCheckout(intent: CheckoutIntent, origin: string): Pr
   const plan = planFor(intent.plan);
   const groups: Groups = intent.groups === 2 ? 2 : 1;
   // A top-up buys one more group, whatever the size of the party.
-  const amountCents = chargeCents(plan, groups, !!intent.extra);
-  const name = PRODUCT_NAME[intent.plan] + (intent.extra ? " (5 more people)" : groups === 2 ? " (6 to 10 people)" : "");
+  const people = intent.people;
+  if (intent.plan === "autobook" && !(Number.isInteger(people) && people! >= 1 && people! <= MAX_PERSONS)) {
+    throw new ApiError(422, "invalid_people", `Choose between 1 and ${MAX_PERSONS} people.`);
+  }
+  const amountCents = intent.plan === "autobook" ? perPersonCents(plan, people!) : chargeCents(plan, groups, !!intent.extra);
+  const name = PRODUCT_NAME[intent.plan] +
+    (intent.plan === "autobook" ? ` (${intent.extra ? `${people} more ` : ""}${people === 1 ? "person" : "people"})` : intent.extra ? " (5 more people)" : groups === 2 ? " (6 to 10 people)" : "");
   // The plan travels with the customer, so coming back never switches them to the other one.
   const back = `${origin}/booking?system=${intent.system}&plan=${intent.plan}`;
 
@@ -103,6 +111,7 @@ export async function createCheckout(intent: CheckoutIntent, origin: string): Pr
     "line_items[0][price_data][product_data][name]": name,
     "metadata[groups]": String(groups),
     "metadata[amount_cents]": String(amountCents),
+    "metadata[people]": intent.plan === "autobook" ? String(people) : "",
     "metadata[extra]": intent.extra ? "1" : "",
     "metadata[user_id]": intent.userId,
     "metadata[system]": intent.system,
@@ -147,11 +156,14 @@ function paidFromSession(s: StripeSession, expectedUserId: string | null): PaidS
   // The metadata was written by this server, so it says what the customer was asked to pay.
   const groups: Groups = m.groups === "2" ? 2 : 1;
   const extra = m.extra === "1";
+  // Automatic booking sessions opened before it was priced per person carry no `people`; they keep the old rules.
+  const people = plan === "autobook" && m.people ? Number(m.people) : undefined;
+  if (plan === "autobook" && m.people && !(Number.isInteger(people) && people! >= 1 && people! <= MAX_PERSONS)) throw invalid();
   // The price quoted when the session was opened, so a price change never strands a customer who paid at the old one.
   // Only this server can create a session with this key, so the metadata is ours; sessions without it use today's price.
-  const expected = quotedCents(m.amount_cents) ?? chargeCents(planFor(plan), groups, extra);
+  const expected = expectedCents(planFor(plan), { quoted: quotedCents(m.amount_cents), people, groups, extra });
   if (s.amount_total !== expected || s.currency !== "gbp") throw invalid();
-  return { sessionId: s.id, userId: m.user_id, email: s.customer_email ?? "", system, plan, groups, extra, slot: m.slot || null, subscriptionId: s.subscription ?? null };
+  return { sessionId: s.id, userId: m.user_id, email: s.customer_email ?? "", system, plan, groups, extra, people, slot: m.slot || null, subscriptionId: s.subscription ?? null };
 }
 
 /** Check that a returned session really was paid by this user, for this plan, at the current price. */

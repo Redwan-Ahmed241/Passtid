@@ -111,7 +111,8 @@ function BookingFlow() {
     setParty((p) => {
       const limit = next.limit === undefined ? (p[id]?.limit ?? null) : next.limit;
       const held = next.held ?? !!p[id]?.held;
-      return p[id]?.limit === limit && p[id]?.held === held ? p : { ...p, [id]: { limit, held } };
+      const paid = next.paid === undefined ? (p[id]?.paid ?? null) : next.paid;
+      return p[id]?.limit === limit && p[id]?.held === held && p[id]?.paid === paid ? p : { ...p, [id]: { limit, held, paid } };
     });
   }, []);
   /** Ask again after a payment or a cancellation. Failing leaves the last answer; the server still decides. */
@@ -219,12 +220,13 @@ function BookingFlow() {
         (err: unknown) => {
           if (err instanceof ApiRequestError && err.code.startsWith("group_required_")) {
             noteParty(system, { limit: err.code === "group_required_notify" ? "notify" : "autobook" });
+            refreshParty(system);
           } else void handleAuthLoss(err);
         },
       );
     }, 600);
     return () => clearTimeout(timer);
-  }, [draft, savedReq, system, handleAuthLoss, heldHere, noteParty, notify, t]);
+  }, [draft, savedReq, system, handleAuthLoss, heldHere, noteParty, refreshParty, notify, t]);
 
   // Prefill the optional Telegram phone once the account is known.
   useEffect(() => {
@@ -349,13 +351,13 @@ function BookingFlow() {
             setWatching(true);
             setStartNew(false);
           }
-          notify(t(res.watching ? "groupReleased" : "groupDone"));
+          notify(t(res.watching ? "groupReleased" : res.plan === "autobook" ? "groupDoneAuto" : "groupDone"));
           clean();
           return;
         }
         if (res.held) {
           setPurchases((n) => n + 1);
-          notify(t("groupHeld"), "warn");
+          notify(res.people ? t("groupHeldAuto", { paid: res.people }) : t("groupHeld"), "warn");
           clean();
           return;
         }
@@ -492,13 +494,18 @@ function BookingFlow() {
 
   /** Step 3 -> 4, or show what is missing. */
   const limit = party[system]?.limit ?? null;
-  const needsTopUp = limit && (draft?.persons.length ?? 0) > GROUP_SIZE ? limit : null;
+  // Alerts cover five people; automatic booking covers the people paid for, and a top-up pays for the rest.
+  const paidFor = party[system]?.paid ?? null;
+  const covered = limit === "autobook" ? (paidFor ?? 0) : GROUP_SIZE;
+  const peopleNow = draft?.persons.length ?? 0;
+  const needsTopUp = limit && peopleNow > covered ? limit : null;
+  const extraPeople = Math.max(1, peopleNow - covered);
 
   /** Pay the price once more, to go from five people to ten. */
   const payTopUp = async (which: PlanId) => {
     setWorking(true);
     try {
-      const checkout = await api.checkout(system, which, null, true);
+      const checkout = await api.checkout(system, which, null, true, which === "autobook" ? extraPeople : undefined);
       window.location.assign(checkout.url);
     } catch (err) {
       setWorking(false);
@@ -559,6 +566,7 @@ function BookingFlow() {
       notify(err instanceof ApiRequestError ? err.message : t("payFail"), "warn");
       if (err instanceof ApiRequestError && err.code.startsWith("group_required_")) {
         noteParty(system, { limit: err.code === "group_required_notify" ? "notify" : "autobook" });
+        refreshParty(system);
         showStep(3);
       }
       if (err instanceof ApiRequestError && err.code === "payment_held") refreshParty(system);
@@ -598,18 +606,26 @@ function BookingFlow() {
   /** A plan's price for the people entered now; the server works out the same from what it saved. */
   const priceFor = (id: PlanId) => {
     const found = plans?.plans.find((p) => p.id === id);
-    // A plan already bought for five needs its price once more, not the price for a large party.
-    return found && { ...found, amountCents: found.amountCents * (needsTopUp === id ? 1 : groupsFor(draft?.persons.length ?? 1)) };
+    if (!found) return found;
+    // Automatic booking is paid per person; a bought alerts plan needs its price once more, not the price for a large party.
+    if (id === "autobook") return { ...found, amountCents: found.amountCents * (needsTopUp === id ? extraPeople : Math.max(1, peopleNow)) };
+    return { ...found, amountCents: found.amountCents * (needsTopUp === id ? 1 : groupsFor(draft?.persons.length ?? 1)) };
   };
   const planPrice = priceFor(plan);
   const serviceName = t(system === "passport" ? "svcPassport" : "svcCoordShort");
   const heading = "text-2xl font-bold text-ink sm:text-3xl";
+  const topUpText = (which: PlanId | null, held: boolean) =>
+    which === "autobook" ? t(held ? "groupHeldAuto" : "groupNeededAuto", { paid: paidFor ?? 0 }) : t(held ? "groupHeld" : "groupNeeded");
+  const topUpPrice = (which: PlanId) => {
+    const found = plans?.plans.find((p) => p.id === which) ?? { amountCents: 0 };
+    return { ...found, amountCents: found.amountCents * (which === "autobook" ? extraPeople : 1) };
+  };
   const topUpPanel = (which: PlanId | null, text: string) => (
     <div role="alert" className="mt-3 rounded-xl border border-line-strong bg-surface p-4">
       <p className="text-sm text-ink">{text}</p>
       {which && (
         <button type="button" className="btn btn-primary mt-3" disabled={working || !plans} onClick={() => void payTopUp(which)}>
-          {t("groupPay", { price: formatPrice(plans?.plans.find((p) => p.id === which) ?? { amountCents: 0 }, t("perMonth")) })}
+          {t("groupPay", { price: formatPrice(topUpPrice(which), t("perMonth")) })}
         </button>
       )}
     </div>
@@ -648,7 +664,7 @@ function BookingFlow() {
           {!ready && !loadError && !requestError && <SlotListSkeleton />}
 
           {/* Paid for, but not started: shown whatever else is on screen. */}
-          {ready && heldHere && <div className="mb-6">{topUpPanel(limit, t("groupHeld"))}</div>}
+          {ready && heldHere && <div className="mb-6">{topUpPanel(limit, topUpText(limit, true))}</div>}
 
           {/* Alerts stay visible beside a booking or the form, so neither hides the other. */}
           {ready && alertSub && !showAlert && <AlertNotice alert={alertSub} />}
@@ -757,7 +773,7 @@ function BookingFlow() {
                 onChange={({ persons, email }) => setDraft((r) => ({ ...r, persons, email }))}
               />
               <p className="mt-2 text-[0.8125rem] text-muted">{t("groupNote")}</p>
-              {needsTopUp && !heldHere && topUpPanel(needsTopUp, t("groupNeeded"))}
+              {needsTopUp && !heldHere && topUpPanel(needsTopUp, topUpText(needsTopUp, false))}
               <label className="mt-5 flex cursor-pointer items-start gap-3 text-sm text-ink-2">
                 <input
                   type="checkbox"
@@ -927,7 +943,7 @@ function BookingFlow() {
                   {t("securePay")}
                 </p>
               )}
-              {needsTopUp && !heldHere && topUpPanel(needsTopUp, t("groupNeeded"))}
+              {needsTopUp && !heldHere && topUpPanel(needsTopUp, topUpText(needsTopUp, false))}
               <StepButtons
                 onBack={() => goBackToStep(3)}
                 onNext={() => void pay()}

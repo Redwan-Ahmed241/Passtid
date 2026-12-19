@@ -91,8 +91,8 @@ export const api = {
   book: (system: SystemId, slot: string) =>
     request<Booking>(`/bookings`, { method: "POST", body: JSON.stringify({ system, slot }) }),
   plans: () => request<PlansResponse>(`/plans`),
-  checkout: (system: SystemId, plan: PlanId, slot: string | null, extra = false) =>
-    request<CheckoutResponse>(`/checkout`, { method: "POST", body: JSON.stringify({ system, plan, slot, extra }) }),
+  checkout: (system: SystemId, plan: PlanId, slot: string | null, extra = false, people?: number) =>
+    request<CheckoutResponse>(`/checkout`, { method: "POST", body: JSON.stringify({ system, plan, slot, extra, people }) }),
   alerts: () => request<AlertsResponse>(`/alerts`),
   confirmCheckout: (sessionId: string) =>
     request<ConfirmResponse>(`/checkout/confirm`, { method: "POST", body: JSON.stringify({ sessionId }) }),
