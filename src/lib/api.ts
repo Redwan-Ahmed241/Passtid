@@ -115,6 +115,8 @@ export const api = {
     request<RequestResponse>(`/admin/requests/${encodeURIComponent(clientId)}/${system}`, { method: "PUT", body: JSON.stringify({ ...body, seenAt }) }),
   adminUpdateBooking: (id: string, patch: AdminBookingPatch) =>
     request<Booking>(`/admin/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  adminResolvePayment: (sessionId: string, action: "requeue" | "refunded") =>
+    request<{ ok: true }>(`/admin/payments/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify({ action }) }),
   publishedFeedback: () => request<{ feedback: PublicFeedback[] }>(`/feedback`),
   myFeedback: () => request<MyFeedbackResponse>(`/feedback/mine`),
   saveFeedback: (body: FeedbackInput) => request<Feedback>(`/feedback/mine`, { method: "PUT", body: JSON.stringify(body) }),

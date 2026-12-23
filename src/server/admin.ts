@@ -4,6 +4,7 @@
  * single-row update rather than a read-modify-write.
  */
 import { createHash, randomBytes } from "node:crypto";
+import type { QueryResultRow } from "pg";
 import {
   SYSTEMS,
   type AdminBookingPatch,
@@ -26,7 +27,7 @@ import { isUniqueViolation, query, transaction } from "./db";
 import { adminFeedback } from "./feedback";
 import { ApiError } from "./errors";
 import { paidSessionPattern } from "./payments";
-import { assertBookingId, blankRequest, cancelBooking, lockParty, releaseHeld } from "./store";
+import { assertBookingId, autobookState, blankRequest, boughtPeople, cancelBooking, lockParty, releaseHeld } from "./store";
 import { site } from "@/lib/site";
 
 /* ------------------------------------------------------------------ */
@@ -301,17 +302,25 @@ export async function adminOverview(): Promise<AdminOverview> {
   return { customers, tickets: ticketRows.map(toTicket), feedback: await adminFeedback(), paymentIssues: await paymentIssues() };
 }
 
-/** Held bookings and top-ups that need refunding or cancelling in Stripe. */
+/** Payments waiting for a person: the bot gave up, the booking is held, or money is to be refunded in Stripe. */
 async function paymentIssues(): Promise<PaymentIssue[]> {
-  const rows = await query<{ email: string; system: SystemId; plan: string; attention: PaymentIssue["kind"] | null; subscription: string | null; created_at: Date }>(
-    `select u.email, p.system, p.plan, p.result->>'attention' as attention, p.result->>'subscriptionId' as subscription, p.created_at
+  const rows = await query<{ session_id: string; detail: string | null; email: string; system: SystemId; plan: string; attention: PaymentIssue["kind"] | null; subscription: string | null; created_at: Date }>(
+    `select p.session_id, coalesce(p.result->>'error', p.result->>'last_error') as detail, u.email, p.system, p.plan,
+            case when p.result->>'needs_attention' = 'true' then 'needs_attention' else p.result->>'attention' end as attention,
+            p.result->>'subscriptionId' as subscription, p.created_at
        from payments p join users u on u.id = p.user_id
       where p.session_id like $1 and p.plan <> 'notify_extra_ended'
-        and (p.result->>'held' = 'true' or p.result->>'attention' is not null)
+        and (p.result->>'held' = 'true' or p.result->>'attention' is not null
+             -- A booking made or restarted by hand since then settles it.
+             or (p.result->>'needs_attention' = 'true' and p.plan = 'autobook'
+                 and not exists (select 1 from bookings b
+                                  where b.user_id = p.user_id and b.system = p.system and b.status in ('pending', 'booked'))))
       order by p.created_at desc`,
     [paidSessionPattern()],
   );
   return rows.map((r) => ({
+    sessionId: r.session_id,
+    detail: r.attention === "needs_attention" ? r.detail : null,
     email: r.email,
     system: r.system,
     plan: r.plan.startsWith("notify") ? "notify" : "autobook",
@@ -369,6 +378,7 @@ export async function adminUpdateBooking(id: string, patch: AdminBookingPatch): 
         [id, ref, current.status],
       );
       if (!row) throw changedMeanwhile();
+      await clearAttention(row.user_id, row.system);
       return toBooking(row);
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -391,6 +401,7 @@ export async function adminUpdateBooking(id: string, patch: AdminBookingPatch): 
       [id, current.status],
     );
     if (!row) throw changedMeanwhile();
+    await clearAttention(row.user_id, row.system);
     return toBooking(row);
   } catch (err) {
     if (isUniqueViolation(err)) {
@@ -398,4 +409,61 @@ export async function adminUpdateBooking(id: string, patch: AdminBookingPatch): 
     }
     throw err;
   }
+}
+
+/** The administrator dealt with it by hand, so the payment is no longer waiting for anyone. */
+const clearAttention = (userId: string, system: SystemId) =>
+  query("update payments set result = result - 'needs_attention' where user_id = $1 and system = $2 and plan = 'autobook' and result ? 'needs_attention'", [userId, system]);
+
+/**
+ * Settle a payment that is waiting for a person. "requeue" gives it back to the booking bot with its failure
+ * counters cleared; "refunded" records a refund already made in Stripe, so it stops counting as paid.
+ * Nothing is refunded here.
+ */
+export async function adminResolvePayment(sessionId: string, action: "requeue" | "refunded"): Promise<void> {
+  await transaction(async (client) => {
+    const { rows: [payment] } = await client.query<{ user_id: string; system: SystemId }>(
+      "select user_id, system from payments where session_id = $1 and session_id like $2",
+      [sessionId, paidSessionPattern()],
+    );
+    if (!payment) throw new ApiError(404, "payment_not_found", "No such payment.");
+    const { user_id: userId, system } = payment;
+    await lockParty(client, userId, system);
+    const run = async <T extends QueryResultRow>(text: string, params: unknown[]) => (await client.query<T>(text, params)).rows;
+    const changed = () => new ApiError(409, "payment_changed", "This payment is not waiting for you any more. Refresh and try again.");
+    const state = await autobookState(userId, system, run);
+
+    if (action === "requeue") {
+      if (state !== "attention") throw changed();
+      const [saved] = await run<{ people: number }>(
+        "select jsonb_array_length(request->'persons') as people from booking_requests where user_id = $1 and system = $2",
+        [userId, system],
+      );
+      if (!saved || saved.people > (await boughtPeople(userId, system, "autobook", run))) {
+        throw new ApiError(409, "group_required", "More people are saved than were paid for. Remove the extra people first.");
+      }
+      const { rowCount } = await client.query(
+        `update payments
+            set result = (result - '{needs_attention,failures,failed_slots,last_error,error}'::text[]) || '{"watching": true, "booking": null}'::jsonb
+          where session_id = $1 and plan = 'autobook' and result->>'needs_attention' = 'true'`,
+        [sessionId],
+      );
+      if (!rowCount) throw changed();
+      await client.query("select pg_notify('match_needed', $1)", [system]);
+      return;
+    }
+
+    // Money already spent on an appointment is not refunded from here; a payment made twice never was.
+    const active = state === "pending" || state === "booked";
+    const { rowCount } = await client.query(
+      `update payments
+          set plan = 'autobook_refunded',
+              result = (result - '{needs_attention,held,attention}'::text[]) || '{"watching": false, "refunded": true}'::jsonb
+        where session_id = $1
+          and (plan = 'autobook_duplicate'
+               or (plan = 'autobook' and not $2 and (result->>'needs_attention' = 'true' or result->>'held' = 'true')))`,
+      [sessionId, active],
+    );
+    if (!rowCount) throw changed();
+  });
 }

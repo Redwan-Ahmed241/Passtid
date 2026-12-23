@@ -7,6 +7,7 @@ import { api, ApiRequestError } from "@/lib/api";
 import { SYSTEM_INFO } from "@/lib/types";
 import type { AdminCustomer, AdminOverview, Booking, BookingRequest, BookingStatus, PaymentIssue, SystemId, Ticket, TicketCategory } from "@/lib/types";
 import { addDays, embassyToday, formatDayShort } from "@/lib/time";
+import { releaseLabel } from "@/lib/release";
 import { describeWindow } from "@/lib/window";
 import { useMe } from "../auth/use-me";
 import { ApplicantsEditor } from "../booking/applicants-editor";
@@ -101,7 +102,7 @@ export function AdminPanel() {
         <p role="alert" className="mt-6 rounded-lg border border-hot-line bg-hot-bg px-4 py-2.5 text-sm text-hot">{error}</p>
       )}
 
-      {!!data?.paymentIssues.length && <PaymentIssues items={data.paymentIssues} />}
+      {!!data?.paymentIssues.length && <PaymentIssues items={data.paymentIssues} onReload={load} />}
 
       <div className="mt-6">
         {textsOpened && (
@@ -124,29 +125,82 @@ export function AdminPanel() {
 }
 
 const ISSUE_TEXT: Record<PaymentIssue["kind"], string> = {
+  needs_attention: "The booking bot gave up and stopped. Correct the customer's details if they were refused, then start it again, or refund the payment in Stripe.",
   held: "Booking is waiting: more people are saved than were paid for. The customer pays for the extra people, or the list is cut to what was paid for.",
   unneeded_topup: "A top-up added nothing (paid twice, or too late). Refund it in Stripe, and cancel it if it is a subscription.",
+  duplicate: "Automatic booking was paid for twice. The first payment is being used; refund this one in Stripe.",
   orphan_topup: "Alerts were cancelled but their top-up still bills every month. Cancel that subscription in Stripe.",
 };
 
 /** Money that needs a person: nothing here is refunded or cancelled automatically. */
-function PaymentIssues({ items }: { items: PaymentIssue[] }) {
+function PaymentIssues({ items, onReload }: { items: PaymentIssue[]; onReload: () => Promise<void> }) {
   return (
     <section aria-label="Payments to check" className="mt-6 rounded-lg border border-hot-line bg-hot-bg px-4 py-3 text-sm">
       <h2 className="font-semibold text-hot">Payments to check ({items.length})</h2>
       <ul className="mt-2 space-y-2">
         {items.map((i) => (
-          <li key={`${i.email}|${i.system}|${i.kind}|${i.createdAt}`} className="break-words text-ink">
+          <li key={i.sessionId} className="break-words text-ink">
             <span className="font-semibold">{i.email}</span> · {SYSTEM_INFO[i.system].short} · {i.plan === "notify" ? "alerts" : "automatic booking"} ·{" "}
             {when(i.createdAt)}
             <span className="block text-ink-2">
               {ISSUE_TEXT[i.kind]}
               {i.subscriptionId ? ` Subscription ${i.subscriptionId}.` : ""}
             </span>
+            {i.detail && <span className="block text-ink-2">Reason given: {i.detail}</span>}
+            <IssueActions issue={i} onReload={onReload} />
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+/** Starting the bot again can book a real appointment, and a refund cannot be undone here: both ask first. */
+function IssueActions({ issue, onReload }: { issue: PaymentIssue; onReload: () => Promise<void> }) {
+  const [asking, setAsking] = useState<"requeue" | "refunded" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (issue.kind !== "needs_attention" && issue.kind !== "duplicate" && issue.kind !== "held") return null;
+
+  const run = async () => {
+    if (!asking) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.adminResolvePayment(issue.sessionId, asking);
+      await onReload();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+      setAsking(null);
+    }
+  };
+
+  return (
+    <div className="mt-1">
+      {asking ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>
+            {asking === "requeue"
+              ? "The bot will book the next time that fits. Start it again?"
+              : "Only after refunding it in Stripe. The customer will have to pay again to book. Mark as refunded?"}
+          </span>
+          <button type="button" className={textButton} disabled={busy} onClick={() => void run()}>
+            {asking === "requeue" ? "Yes, start again" : "Yes, it is refunded"}
+          </button>
+          <button type="button" className={textButton} disabled={busy} onClick={() => setAsking(null)}>No</button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-x-4">
+          {issue.kind === "needs_attention" && (
+            <button type="button" className={textButton} onClick={() => setAsking("requeue")}>Start booking again</button>
+          )}
+          <button type="button" className={textButton} onClick={() => setAsking("refunded")}>Mark as refunded</button>
+        </div>
+      )}
+      {error && <p role="alert" className="text-[0.8125rem] text-hot">{error}</p>}
+    </div>
   );
 }
 
@@ -236,9 +290,8 @@ function TicketRow({ ticket, onChange }: { ticket: Ticket; onChange: (t: Ticket)
 function bookingState({ status, reason }: Booking): { label: string; tone: string } {
   if (status === "booked") return { label: "Booked", tone: "bg-clear-bg text-clear" };
   if (status === "pending") return { label: "Waiting to be booked", tone: "bg-busy-bg text-busy" };
-  if (reason === "failed") return { label: "Could not be booked", tone: "bg-hot-bg text-hot" };
-  const label = reason === "timed_out" ? "Timed out" : reason === "slot_gone" ? "Time was taken" : "Cancelled";
-  return { label, tone: "bg-sunken text-ink-2" };
+  const { label, failed } = releaseLabel(reason);
+  return { label, tone: failed ? "bg-hot-bg text-hot" : "bg-sunken text-ink-2" };
 }
 
 function bookingSummary(bookings: Booking[]): string {
