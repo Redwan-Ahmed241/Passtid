@@ -411,9 +411,12 @@ export async function adminUpdateBooking(id: string, patch: AdminBookingPatch): 
   }
 }
 
+/** What the bot keeps about a booking it struggled with. Left behind, the next failure stops it at once. */
+const FAILURE_KEYS = "'{needs_attention,failures,failed_slots,last_error,error}'::text[]";
+
 /** The administrator dealt with it by hand, so the payment is no longer waiting for anyone. */
 const clearAttention = (userId: string, system: SystemId) =>
-  query("update payments set result = result - 'needs_attention' where user_id = $1 and system = $2 and plan = 'autobook' and result ? 'needs_attention'", [userId, system]);
+  query(`update payments set result = result - ${FAILURE_KEYS} where user_id = $1 and system = $2 and plan = 'autobook' and result ?| ${FAILURE_KEYS}`, [userId, system]);
 
 /**
  * Settle a payment that is waiting for a person. "requeue" gives it back to the booking bot with its failure
@@ -444,7 +447,7 @@ export async function adminResolvePayment(sessionId: string, action: "requeue" |
       }
       const { rowCount } = await client.query(
         `update payments
-            set result = (result - '{needs_attention,failures,failed_slots,last_error,error}'::text[]) || '{"watching": true, "booking": null}'::jsonb
+            set result = (result - ${FAILURE_KEYS}) || '{"watching": true, "booking": null}'::jsonb
           where session_id = $1 and plan = 'autobook' and result->>'needs_attention' = 'true'`,
         [sessionId],
       );

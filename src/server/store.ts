@@ -65,20 +65,32 @@ const BOOKING_COLUMNS = "id, user_id, system, slot, status, reason, reference, c
 /** Pending entries with no progress stop holding their slot. Called before every read of the queue. */
 async function releaseStale() {
   await transaction(async (client) => {
-    const stale = await client.query<{ id: string; system: SystemId }>(
+    const stale = await client.query<{ id: string; system: SystemId; user_id: string }>(
       `update bookings set status = 'released', reason = 'timed_out', updated_at = now()
        where status = 'pending' and heartbeat < now() - ($1 || ' milliseconds')::interval
-       returning id, system`,
+       returning id, system, user_id`,
       [String(STALE_AFTER_MS)],
     );
     if (stale.rows.length === 0) return;
 
     for (const b of stale.rows) {
-      await client.query(
+      const linked = await client.query(
         `update payments
             set result = jsonb_set(jsonb_set(result, '{watching}', 'true'::jsonb), '{booking}', 'null'::jsonb)
           where result->'booking'->>'id' = $1 and session_id like $2`,
         [b.id, paidSessionPattern()],
+      );
+      if (linked.rowCount) continue;
+      // A booking put back by hand has no link to its payment: give the place to the newest one.
+      await client.query(
+        `update payments
+            set result = jsonb_set(jsonb_set(result, '{watching}', 'true'::jsonb), '{booking}', 'null'::jsonb)
+          where session_id = (select session_id from payments
+                               where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3
+                                 and result->>'needs_attention' is distinct from 'true' and result->>'held' is distinct from 'true'
+                               order by created_at desc
+                               limit 1)`,
+        [b.user_id, b.system, paidSessionPattern()],
       );
     }
 

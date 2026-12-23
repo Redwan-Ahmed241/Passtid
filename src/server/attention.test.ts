@@ -48,6 +48,15 @@ describe("payments the bot gave up on", needsDb, () => {
 });
 
 describe("resolving a payment", needsDb, () => {
+  test("putting the booking back by hand clears the failure counters too", async () => {
+    const user = await customer();
+    const sessionId = await payment(user.id, stuck);
+    const id = await booking(user.id, "released", "2099-01-05T09:30", "failed");
+    await adminUpdateBooking(id, { status: "pending" });
+    const { result } = await paymentRow(sessionId);
+    for (const key of ["needs_attention", "failures", "failed_slots", "last_error", "error"]) assert.equal(key in result, false, key);
+  });
+
   test("requeue puts it back in line with a clean slate", async () => {
     const user = await customer();
     const id = await payment(user.id, stuck);

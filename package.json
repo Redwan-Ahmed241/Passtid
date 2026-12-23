@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./test/register.mjs --test \"src/**/*.test.ts\"",
+    "test": "node --import ./test/register.mjs --test \"src/**/*.test.ts\"",
     "brand:assets": "node scripts/generate-brand-assets.mjs"
   },
   "dependencies": {

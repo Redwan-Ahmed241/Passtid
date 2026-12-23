@@ -40,6 +40,7 @@ import { WindowEditor } from "./window-editor";
 
 const POLL_SLOTS_MS = 15_000;
 const POLL_BOOKING_MS = 1_500;
+const POLL_WATCHING_MS = 30_000;
 
 const STEP_KEYS: Record<Step, TranslationKey> = { 1: "stepService", 2: "stepDateTime", 3: "stepDetails", 4: "stepConfirm" };
 
@@ -454,6 +455,15 @@ function BookingFlow() {
   const paidState = party[system]?.autobook ?? null;
   const showWatching = !showStatus && !startNew && paidState === "watching";
   const showAttention = !showStatus && !startNew && paidState === "attention";
+  // A watching customer has no pending booking to follow, so ask whether the bot has booked or stopped.
+  useEffect(() => {
+    if (paidState !== "watching") return;
+    const timer = setInterval(() => {
+      refreshParty(system);
+      void loadSlots(system);
+    }, POLL_WATCHING_MS);
+    return () => clearInterval(timer);
+  }, [paidState, system, refreshParty, loadSlots]);
   const showAlert = !showStatus && !showWatching && !showAttention && !!alertSub && picked !== "autobook" && !startNew && step === 1;
   const autobook = !!mySlot?.mine?.autobook || showWatching;
 
@@ -958,7 +968,7 @@ function BookingFlow() {
               {plan === "autobook" && paidState && !heldHere && (
                 <div className="mt-3">
                   <p role="status" className="text-sm font-medium text-ink-2">{t(mySlot ? "autobookExists" : "autobookPaid")}</p>
-                  {mySlot && (
+                  {(mySlot || paidState === "watching" || paidState === "attention") && (
                     <button type="button" className="btn btn-ghost mt-3" onClick={() => setStartNew(false)}>
                       {t("showBooking")}
                     </button>

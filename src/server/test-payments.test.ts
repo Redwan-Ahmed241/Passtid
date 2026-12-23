@@ -30,6 +30,18 @@ describe("on the live site, a Stripe test payment is never queued", needsDb, () 
     assert.equal(await stale(`cs_test_${randomUUID()}`), false);
   });
 
+  test("a stalled booking that was put back by hand keeps the customer's place", async () => {
+    const user = await customer();
+    const id = await booking(user.id, "pending");
+    await query("update bookings set heartbeat = now() - interval '20 minutes' where id = $1::uuid", [id]);
+    // Re-queued from admin: the payment has no link to the booking.
+    const used = await payment(user.id, {});
+    const fake = await payment(user.id, {}, `cs_test_${randomUUID()}`);
+    await listSlots("passport", user.id);
+    assert.equal((await paymentRow(used)).result.watching, true);
+    assert.equal((await paymentRow(fake)).result.watching, false);
+  });
+
   test("releasing a held booking leaves a held test payment out", async () => {
     const user = await customer();
     const live = await payment(user.id, { held: true });
