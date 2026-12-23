@@ -270,7 +270,7 @@ export interface PaymentIssue {
   email: string;
   system: SystemId;
   plan: PlanId;
-  kind: "held" | "unneeded_topup" | "orphan_topup" | "duplicate" | "needs_attention";
+  kind: "held" | "unneeded_topup" | "refunded_topup" | "orphan_topup" | "duplicate" | "needs_attention";
   /** What the bot or the embassy site said, where the bot gave up. */
   detail: string | null;
   /** The Stripe subscription to look for, where there is one. */

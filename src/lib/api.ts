@@ -88,8 +88,6 @@ export const api = {
   saveRequest: (system: SystemId, body: BookingRequest) =>
     request<RequestResponse>(`/systems/${system}/request`, { method: "PUT", body: JSON.stringify(body) }),
 
-  book: (system: SystemId, slot: string) =>
-    request<Booking>(`/bookings`, { method: "POST", body: JSON.stringify({ system, slot }) }),
   plans: () => request<PlansResponse>(`/plans`),
   checkout: (system: SystemId, plan: PlanId, slot: string | null, extra = false, people?: number) =>
     request<CheckoutResponse>(`/checkout`, { method: "POST", body: JSON.stringify({ system, plan, slot, extra, people }) }),

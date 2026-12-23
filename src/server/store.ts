@@ -27,7 +27,7 @@ import {
 import { isComplete } from "@/lib/applicants";
 import { defaultRequest } from "@/lib/defaults";
 import { EMBASSY_TZ, addDays, embassyClock, embassyToday } from "@/lib/time";
-import { isUniqueViolation, query, transaction } from "./db";
+import { query, transaction } from "./db";
 import { ApiError } from "./errors";
 import { paidSessionPattern } from "./payments";
 import { GROUP_SIZE, type Groups } from "@/lib/plans";
@@ -88,6 +88,8 @@ async function releaseStale() {
           where session_id = (select session_id from payments
                                where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3
                                  and result->>'needs_attention' is distinct from 'true' and result->>'held' is distinct from 'true'
+                                 -- One still tied to another booking has been spent.
+                                 and coalesce(result->'booking', 'null'::jsonb) = 'null'::jsonb
                                order by created_at desc
                                limit 1)`,
         [b.user_id, b.system, paidSessionPattern()],
@@ -167,50 +169,6 @@ export async function listSlots(system: SystemId, userId: string): Promise<Slots
 }
 
 /* ---------------------------- bookings ----------------------------- */
-
-export async function createBooking(system: SystemId, slot: string, userId: string): Promise<Booking> {
-  await releaseStale();
-  try {
-    return await transaction(async (client) => {
-      await lockParty(client, userId, system);
-      const run = runOn(client);
-
-      const [saved] = await run<{ request: BookingRequest }>("select request from booking_requests where user_id = $1 and system = $2", [userId, system]);
-      if (!saved || !isComplete(system, saved.request)) {
-        throw new ApiError(422, "incomplete_details", "Complete the people and email details for this service before booking.");
-      }
-      // A queued booking is what the bot acts on, so only a paid automatic-booking plan may create one.
-      const covered = await boughtPeople(userId, system, "autobook", run);
-      if (!covered) throw new ApiError(402, "payment_required", "Buy automatic booking for this service before booking.");
-      // The payment covers this many people, whether or not it is still live.
-      if (saved.request.persons.length > covered) throw groupRequired("autobook", covered);
-      const [exists] = await run<{ one: number }>("select 1 as one from slots where system = $1 and slot = $2", [system, slot]);
-      if (!exists) throw new ApiError(404, "slot_not_found", "That slot is no longer offered by the site.");
-
-      const [active] = await run<{ status: BookingStatus }>(
-        "select status from bookings where user_id = $1 and system = $2 and status in ('pending', 'booked')",
-        [userId, system],
-      );
-      if (active) {
-        throw new ApiError(
-          409,
-          "active_booking_exists",
-          active.status === "booked"
-            ? "You already hold an appointment on this system. Cancel it before booking another."
-            : "A booking for this system is already in progress.",
-        );
-      }
-      const [row] = await run<BookingRow>(
-        `insert into bookings (user_id, system, slot, status) values ($1, $2, $3, 'pending') returning ${BOOKING_COLUMNS}`,
-        [userId, system, slot],
-      );
-      return toBooking(row);
-    });
-  } catch (err) {
-    if (isUniqueViolation(err)) throw new ApiError(409, "active_booking_exists", "A booking for this system is already in progress.");
-    throw err;
-  }
-}
 
 /** Reading a pending booking counts as progress, which refreshes its heartbeat. */
 export async function getBooking(id: string, userId: string): Promise<Booking> {
@@ -415,8 +373,10 @@ export async function listAlerts(userId: string): Promise<AlertSubscription[]> {
     `select distinct on (system) system, telegram_code, telegram_chat_id is not null as linked
        from alert_subscriptions
       where user_id = $1 and active
+         and exists (select 1 from payments p
+                      where p.result->'alert'->>'id' = alert_subscriptions.telegram_code and p.session_id like $2)
       order by system, created_at desc`,
-    [userId],
+    [userId, paidSessionPattern()],
   );
   return rows.map((r) => ({ id: r.telegram_code, system: r.system, telegramUrl: botLink(r.telegram_code), linked: r.linked }));
 }

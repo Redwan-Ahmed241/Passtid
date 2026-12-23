@@ -129,6 +129,7 @@ const ISSUE_TEXT: Record<PaymentIssue["kind"], string> = {
   held: "Booking is waiting: more people are saved than were paid for. The customer pays for the extra people, or the list is cut to what was paid for.",
   unneeded_topup: "A top-up added nothing (paid twice, or too late). Refund it in Stripe, and cancel it if it is a subscription.",
   duplicate: "Automatic booking was paid for twice. The first payment is being used; refund this one in Stripe.",
+  refunded_topup: "A top-up for a booking you marked as refunded. Refund this payment in Stripe too.",
   orphan_topup: "Alerts were cancelled but their top-up still bills every month. Cancel that subscription in Stripe.",
 };
 
@@ -160,7 +161,7 @@ function IssueActions({ issue, onReload }: { issue: PaymentIssue; onReload: () =
   const [asking, setAsking] = useState<"requeue" | "refunded" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (issue.kind !== "needs_attention" && issue.kind !== "duplicate" && issue.kind !== "held") return null;
+  if (issue.kind !== "needs_attention" && issue.kind !== "duplicate" && issue.kind !== "held" && issue.kind !== "refunded_topup") return null;
 
   const run = async () => {
     if (!asking) return;
@@ -184,7 +185,9 @@ function IssueActions({ issue, onReload }: { issue: PaymentIssue; onReload: () =
           <span>
             {asking === "requeue"
               ? "The bot will book the next time that fits. Start it again?"
-              : "Only after refunding it in Stripe. The customer will have to pay again to book. Mark as refunded?"}
+              : issue.kind === "needs_attention" || issue.kind === "held"
+                ? "Only after refunding it in Stripe. The customer will have to pay again to book. Mark as refunded?"
+                : "Only after refunding it in Stripe. Mark as refunded?"}
           </span>
           <button type="button" className={textButton} disabled={busy} onClick={() => void run()}>
             {asking === "requeue" ? "Yes, start again" : "Yes, it is refunded"}

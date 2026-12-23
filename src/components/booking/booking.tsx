@@ -40,7 +40,7 @@ import { WindowEditor } from "./window-editor";
 
 const POLL_SLOTS_MS = 15_000;
 const POLL_BOOKING_MS = 1_500;
-const POLL_WATCHING_MS = 30_000;
+const POLL_PARTY_MS = 30_000;
 
 const STEP_KEYS: Record<Step, TranslationKey> = { 1: "stepService", 2: "stepDateTime", 3: "stepDetails", 4: "stepConfirm" };
 
@@ -455,15 +455,16 @@ function BookingFlow() {
   const paidState = party[system]?.autobook ?? null;
   const showWatching = !showStatus && !startNew && paidState === "watching";
   const showAttention = !showStatus && !startNew && paidState === "attention";
-  // A watching customer has no pending booking to follow, so ask whether the bot has booked or stopped.
+  // The bot and the administrator change this without the page knowing: ask while it can still move on.
+  const unsettled = paidState === "watching" || paidState === "attention" || (!!paidState && !mySlot);
   useEffect(() => {
-    if (paidState !== "watching") return;
+    if (!unsettled) return;
     const timer = setInterval(() => {
-      refreshParty(system);
-      void loadSlots(system);
-    }, POLL_WATCHING_MS);
+      // The slot poll already brings in a new booking; this only asks where the payment stands.
+      if (document.visibilityState === "visible") refreshParty(system);
+    }, POLL_PARTY_MS);
     return () => clearInterval(timer);
-  }, [paidState, system, refreshParty, loadSlots]);
+  }, [unsettled, system, refreshParty]);
   const showAlert = !showStatus && !showWatching && !showAttention && !!alertSub && picked !== "autobook" && !startNew && step === 1;
   const autobook = !!mySlot?.mine?.autobook || showWatching;
 
