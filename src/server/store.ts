@@ -10,6 +10,7 @@ import type { PoolClient, QueryResultRow } from "pg";
 import {
   SYSTEM_INFO,
   type AlertSubscription,
+  type AutobookState,
   type Booking,
   type BookingRequest,
   type BookingStatus,
@@ -26,7 +27,7 @@ import {
 import { isComplete } from "@/lib/applicants";
 import { defaultRequest } from "@/lib/defaults";
 import { EMBASSY_TZ, addDays, embassyClock, embassyToday } from "@/lib/time";
-import { isUniqueViolation, query, transaction } from "./db";
+import { query, transaction } from "./db";
 import { ApiError } from "./errors";
 import { paidSessionPattern } from "./payments";
 import { GROUP_SIZE, type Groups } from "@/lib/plans";
@@ -64,20 +65,34 @@ const BOOKING_COLUMNS = "id, user_id, system, slot, status, reason, reference, c
 /** Pending entries with no progress stop holding their slot. Called before every read of the queue. */
 async function releaseStale() {
   await transaction(async (client) => {
-    const stale = await client.query<{ id: string; system: SystemId }>(
+    const stale = await client.query<{ id: string; system: SystemId; user_id: string }>(
       `update bookings set status = 'released', reason = 'timed_out', updated_at = now()
        where status = 'pending' and heartbeat < now() - ($1 || ' milliseconds')::interval
-       returning id, system`,
+       returning id, system, user_id`,
       [String(STALE_AFTER_MS)],
     );
     if (stale.rows.length === 0) return;
 
     for (const b of stale.rows) {
+      const linked = await client.query(
+        `update payments
+            set result = jsonb_set(jsonb_set(result, '{watching}', 'true'::jsonb), '{booking}', 'null'::jsonb)
+          where result->'booking'->>'id' = $1 and session_id like $2`,
+        [b.id, paidSessionPattern()],
+      );
+      if (linked.rowCount) continue;
+      // A booking put back by hand has no link to its payment: give the place to the newest one.
       await client.query(
         `update payments
             set result = jsonb_set(jsonb_set(result, '{watching}', 'true'::jsonb), '{booking}', 'null'::jsonb)
-          where result->'booking'->>'id' = $1`,
-        [b.id],
+          where session_id = (select session_id from payments
+                               where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3
+                                 and result->>'needs_attention' is distinct from 'true' and result->>'held' is distinct from 'true'
+                                 -- One still tied to another booking has been spent.
+                                 and coalesce(result->'booking', 'null'::jsonb) = 'null'::jsonb
+                               order by created_at desc
+                               limit 1)`,
+        [b.user_id, b.system, paidSessionPattern()],
       );
     }
 
@@ -155,50 +170,6 @@ export async function listSlots(system: SystemId, userId: string): Promise<Slots
 
 /* ---------------------------- bookings ----------------------------- */
 
-export async function createBooking(system: SystemId, slot: string, userId: string): Promise<Booking> {
-  await releaseStale();
-  try {
-    return await transaction(async (client) => {
-      await lockParty(client, userId, system);
-      const run = runOn(client);
-
-      const [saved] = await run<{ request: BookingRequest }>("select request from booking_requests where user_id = $1 and system = $2", [userId, system]);
-      if (!saved || !isComplete(system, saved.request)) {
-        throw new ApiError(422, "incomplete_details", "Complete the people and email details for this service before booking.");
-      }
-      // A queued booking is what the bot acts on, so only a paid automatic-booking plan may create one.
-      const covered = await boughtPeople(userId, system, "autobook", run);
-      if (!covered) throw new ApiError(402, "payment_required", "Buy automatic booking for this service before booking.");
-      // The payment covers this many people, whether or not it is still live.
-      if (saved.request.persons.length > covered) throw groupRequired("autobook", covered);
-      const [exists] = await run<{ one: number }>("select 1 as one from slots where system = $1 and slot = $2", [system, slot]);
-      if (!exists) throw new ApiError(404, "slot_not_found", "That slot is no longer offered by the site.");
-
-      const [active] = await run<{ status: BookingStatus }>(
-        "select status from bookings where user_id = $1 and system = $2 and status in ('pending', 'booked')",
-        [userId, system],
-      );
-      if (active) {
-        throw new ApiError(
-          409,
-          "active_booking_exists",
-          active.status === "booked"
-            ? "You already hold an appointment on this system. Cancel it before booking another."
-            : "A booking for this system is already in progress.",
-        );
-      }
-      const [row] = await run<BookingRow>(
-        `insert into bookings (user_id, system, slot, status) values ($1, $2, $3, 'pending') returning ${BOOKING_COLUMNS}`,
-        [userId, system, slot],
-      );
-      return toBooking(row);
-    });
-  } catch (err) {
-    if (isUniqueViolation(err)) throw new ApiError(409, "active_booking_exists", "A booking for this system is already in progress.");
-    throw err;
-  }
-}
-
 /** Reading a pending booking counts as progress, which refreshes its heartbeat. */
 export async function getBooking(id: string, userId: string): Promise<Booking> {
   assertBookingId(id);
@@ -269,7 +240,7 @@ export async function lockParty(client: PoolClient, userId: string, system: Syst
  * Automatic booking is paid per person and says how many in `people`; a payment from before that, and
  * the alerts plan, cover five people per group, and a top-up without a count adds five.
  */
-async function boughtPeople(userId: string, system: SystemId, plan: PlanId, run: Run): Promise<number> {
+export async function boughtPeople(userId: string, system: SystemId, plan: PlanId, run: Run): Promise<number> {
   const [base] = await run<{ people: string | null; groups: string | null; extra: string }>(
     `select p.result->>'people' as people, p.result->>'groups' as groups,
             (select coalesce(sum(coalesce((x.result->>'people')::int, 5)), 0) from payments x
@@ -303,6 +274,25 @@ async function bookingLive(userId: string, system: SystemId, run: Run): Promise<
   return row.live;
 }
 
+/**
+ * Where a customer's paid automatic booking stands, or null when they have none and may buy it. The bot
+ * books nobody who still has a pending or booked row, whatever its date, so that row blocks a purchase too.
+ */
+export async function autobookState(userId: string, system: SystemId, run: Run = query): Promise<AutobookState | null> {
+  const [active] = await run<{ status: "pending" | "booked" }>(
+    "select status from bookings where user_id = $1 and system = $2 and status in ('pending', 'booked') limit 1",
+    [userId, system],
+  );
+  if (active) return active.status;
+  const [paid] = await run<{ held: boolean | null; watching: boolean | null; attention: boolean | null }>(
+    `select bool_or(result->>'held' = 'true') as held, bool_or(result->>'watching' = 'true') as watching,
+            bool_or(result->>'needs_attention' = 'true') as attention
+       from payments where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3`,
+    [userId, system, paidSessionPattern()],
+  );
+  return paid.held ? "held" : paid.watching ? "watching" : paid.attention ? "attention" : null;
+}
+
 /** As `boughtPeople`, but a used or cancelled plan counts as none: it limits nobody and takes no top-up. */
 export async function paidPeople(userId: string, system: SystemId, plan: PlanId, run: Run = query): Promise<number> {
   if (plan === "autobook" && !(await bookingLive(userId, system, run))) return 0;
@@ -321,7 +311,7 @@ export async function partyStatus(userId: string, system: SystemId, run: Run = q
     "select 1 as one from payments where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3 and result->>'held' = 'true' limit 1",
     [userId, system, paidSessionPattern()],
   );
-  return { limit: covered && covered < MAX_PERSONS ? plan : null, held: !!held, paid: auto || null };
+  return { limit: covered && covered < MAX_PERSONS ? plan : null, held: !!held, paid: auto || null, autobook: await autobookState(userId, system, run) };
 }
 
 const groupRequired = (plan: PlanId, covered: number) =>
@@ -332,8 +322,8 @@ export async function releaseHeld(client: PoolClient, userId: string, system: Sy
   if (people > (await boughtPeople(userId, system, "autobook", runOn(client)))) return false;
   const { rowCount } = await client.query(
     `update payments set result = (result - 'held') || '{"watching": true}'::jsonb
-      where user_id = $1 and system = $2 and plan = 'autobook' and result->>'held' = 'true'`,
-    [userId, system],
+      where user_id = $1 and system = $2 and plan = 'autobook' and session_id like $3 and result->>'held' = 'true'`,
+    [userId, system, paidSessionPattern()],
   );
   if (rowCount) await client.query("select pg_notify('match_needed', $1)", [system]);
   return !!rowCount;
@@ -383,8 +373,10 @@ export async function listAlerts(userId: string): Promise<AlertSubscription[]> {
     `select distinct on (system) system, telegram_code, telegram_chat_id is not null as linked
        from alert_subscriptions
       where user_id = $1 and active
+         and exists (select 1 from payments p
+                      where p.result->'alert'->>'id' = alert_subscriptions.telegram_code and p.session_id like $2)
       order by system, created_at desc`,
-    [userId],
+    [userId, paidSessionPattern()],
   );
   return rows.map((r) => ({ id: r.telegram_code, system: r.system, telegramUrl: botLink(r.telegram_code), linked: r.linked }));
 }
@@ -406,7 +398,7 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
     if (done) return done.result;
     await lockParty(client, userId, paid.system);
 
-    let result: ConfirmResponse & { groups?: Groups; people?: number; subscriptionId?: string | null; attention?: "unneeded_topup" };
+    let result: ConfirmResponse & { groups?: Groups; people?: number; subscriptionId?: string | null; attention?: "unneeded_topup" | "duplicate" };
     if (paid.extra) {
       // Coverage was checked when checkout opened, not when the money arrived: it may be paid twice.
       const before = await paidPeople(userId, paid.system, paid.plan, runOn(client));
@@ -424,6 +416,9 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
       );
       const alert: AlertSubscription = { id: code, system: paid.system, telegramUrl: botLink(code) };
       result = { plan: "notify", system: paid.system, booking: null, alert, watching: false, groups: paid.groups ?? 1 };
+    } else if (await autobookState(userId, paid.system, runOn(client))) {
+      // Two checkouts were open at once. The first payment is being worked on, so this one bought nothing.
+      result = { plan: "autobook", system: paid.system, booking: null, alert: null, watching: false, people: paid.people, duplicate: true, attention: "duplicate" };
     } else {
       // People may have been added in another tab while this payment was open.
       const { rows: [saved] } = await client.query<{ people: number }>(
@@ -438,7 +433,8 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
       paid.sessionId,
       userId,
       paid.system,
-      paid.extra ? `${paid.plan}_extra` : paid.plan,
+      // A duplicate is stored under its own name too: the bot books once for every "autobook" row.
+      paid.extra ? `${paid.plan}_extra` : result.duplicate ? "autobook_duplicate" : paid.plan,
       JSON.stringify(result),
     ]);
     if (paid.extra) {
@@ -453,6 +449,8 @@ export function fulfilPayment(paid: PaidInfo, userId: string): Promise<ConfirmRe
       if (result.attention) {
         await tellAdmin(client, userId, `unneeded_topup:${paid.sessionId}`, `a ${paid.plan} top-up added nothing. Refund or cancel it in Stripe.`);
       }
+    } else if (result.duplicate) {
+      await tellAdmin(client, userId, `duplicate:${paid.sessionId}`, "automatic booking was paid for twice. Refund this payment in Stripe.");
     } else if (paid.plan === "autobook" && result.watching) {
       // Delivered when the transaction commits, so the bot never looks for a payment that is not there yet.
       await client.query("select pg_notify('match_needed', $1)", [paid.system]);

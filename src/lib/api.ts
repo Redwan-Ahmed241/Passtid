@@ -88,8 +88,6 @@ export const api = {
   saveRequest: (system: SystemId, body: BookingRequest) =>
     request<RequestResponse>(`/systems/${system}/request`, { method: "PUT", body: JSON.stringify(body) }),
 
-  book: (system: SystemId, slot: string) =>
-    request<Booking>(`/bookings`, { method: "POST", body: JSON.stringify({ system, slot }) }),
   plans: () => request<PlansResponse>(`/plans`),
   checkout: (system: SystemId, plan: PlanId, slot: string | null, extra = false, people?: number) =>
     request<CheckoutResponse>(`/checkout`, { method: "POST", body: JSON.stringify({ system, plan, slot, extra, people }) }),
@@ -115,6 +113,8 @@ export const api = {
     request<RequestResponse>(`/admin/requests/${encodeURIComponent(clientId)}/${system}`, { method: "PUT", body: JSON.stringify({ ...body, seenAt }) }),
   adminUpdateBooking: (id: string, patch: AdminBookingPatch) =>
     request<Booking>(`/admin/bookings/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  adminResolvePayment: (sessionId: string, action: "requeue" | "refunded") =>
+    request<{ ok: true }>(`/admin/payments/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify({ action }) }),
   publishedFeedback: () => request<{ feedback: PublicFeedback[] }>(`/feedback`),
   myFeedback: () => request<MyFeedbackResponse>(`/feedback/mine`),
   saveFeedback: (body: FeedbackInput) => request<Feedback>(`/feedback/mine`, { method: "PUT", body: JSON.stringify(body) }),

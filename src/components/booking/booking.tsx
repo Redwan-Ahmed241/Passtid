@@ -11,6 +11,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { api, ApiRequestError } from "@/lib/api";
 import { GROUP_SIZE, formatPrice, groupsFor } from "@/lib/plans";
 import { LOCALES, useI18n } from "@/lib/i18n";
+import { releaseMessage } from "@/lib/release";
 import { site } from "@/lib/site";
 import type { TranslationKey } from "@/lib/i18n/translations";
 import { EMAIL_RE, canSaveDraft, isComplete } from "@/lib/applicants";
@@ -39,6 +40,7 @@ import { WindowEditor } from "./window-editor";
 
 const POLL_SLOTS_MS = 15_000;
 const POLL_BOOKING_MS = 1_500;
+const POLL_PARTY_MS = 30_000;
 
 const STEP_KEYS: Record<Step, TranslationKey> = { 1: "stepService", 2: "stepDateTime", 3: "stepDetails", 4: "stepConfirm" };
 
@@ -83,7 +85,6 @@ function BookingFlow() {
   const plan: PlanId = picked ?? "autobook";
   /** Alerts this customer already has, loaded with the page and added to after paying. */
   const [alerts, setAlerts] = useState<AlertSubscription[]>([]);
-  const [watching, setWatching] = useState(false);
   /** Payments confirmed on this visit; the feedback form re-checks who may use it after each. */
   const [purchases, setPurchases] = useState(0);
   const [telegramUrl, setTelegramUrl] = useState<string | null>(null);
@@ -112,7 +113,9 @@ function BookingFlow() {
       const limit = next.limit === undefined ? (p[id]?.limit ?? null) : next.limit;
       const held = next.held ?? !!p[id]?.held;
       const paid = next.paid === undefined ? (p[id]?.paid ?? null) : next.paid;
-      return p[id]?.limit === limit && p[id]?.held === held && p[id]?.paid === paid ? p : { ...p, [id]: { limit, held, paid } };
+      const autobook = next.autobook === undefined ? (p[id]?.autobook ?? null) : next.autobook;
+      const same = p[id]?.limit === limit && p[id]?.held === held && p[id]?.paid === paid && p[id]?.autobook === autobook;
+      return same ? p : { ...p, [id]: { limit, held, paid, autobook } };
     });
   }, []);
   /** Ask again after a payment or a cancellation. Failing leaves the last answer; the server still decides. */
@@ -212,7 +215,6 @@ function BookingFlow() {
           noteParty(system, r);
           // Removing people until the payment covers them starts the booking that was held.
           if (heldHere && !r.held) {
-            setWatching(true);
             setStartNew(false);
             notify(t("groupReleased"));
           }
@@ -273,12 +275,14 @@ function BookingFlow() {
             if (b.status === "pending" || announced.current.has(b.id)) return;
             announced.current.add(b.id);
             const fresh = await loadSlots(b.system);
+            // The bot looks for another time, or has stopped: show which.
+            refreshParty(b.system);
             const depth = fresh?.slots.find((s) => s.slot === b.slot)?.queued ?? 0;
             if (b.status === "booked") {
               notify(t("nBooked", { slot: slotLabel(b.slot), ref: b.reference ?? "" }));
-            } else if (b.reason !== "cancelled") {
-              const why = t(b.reason === "timed_out" ? "whyTimeout" : "whyGone");
-              notify(t("nFailed", { why, slot: slotLabel(b.slot), depth }), "warn");
+            } else {
+              const why = releaseMessage(b.reason);
+              if (why) notify(t("nFailed", { why: t(why), slot: slotLabel(b.slot), depth }), "warn");
             }
           })
           .catch(() => {
@@ -289,7 +293,7 @@ function BookingFlow() {
     return () => clearInterval(timer);
     // pendingKey captures the identity of `pending` without re-arming on every poll.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingKey, loadSlots, notify]);
+  }, [pendingKey, loadSlots, notify, refreshParty]);
 
   useEffect(() => {
     if (!toast) return;
@@ -347,11 +351,14 @@ function BookingFlow() {
       async (res) => {
         refreshParty(res.system);
         if (res.extra) {
-          if (res.watching) {
-            setWatching(true);
-            setStartNew(false);
-          }
+          if (res.watching) setStartNew(false);
           notify(t(res.watching ? "groupReleased" : res.plan === "autobook" ? "groupDoneAuto" : "groupDone"));
+          clean();
+          return;
+        }
+        if (res.duplicate) {
+          setStartNew(false);
+          notify(t("payDuplicate"), "warn");
           clean();
           return;
         }
@@ -368,7 +375,7 @@ function BookingFlow() {
           setStartNew(false);
         }
         if (res.watching) {
-          setWatching(true);
+          noteParty(res.system, { autobook: "watching" });
           setStartNew(false);
         }
         if (res.booking) {
@@ -444,8 +451,21 @@ function BookingFlow() {
   const showStatus = !!mySlot && !startNew;
   const alertSub = alerts.find((a) => a.system === system) ?? null;
   // The alerts screen is the page for someone who has alerts, unless they asked for automatic booking.
-  const showAlert = !showStatus && !!alertSub && picked !== "autobook" && !startNew && step === 1;
-  const showWatching = !showStatus && !showAlert && watching && !startNew;
+  /** From the server, so a reload or another device shows it too, and nobody is offered to pay again. */
+  const paidState = party[system]?.autobook ?? null;
+  const showWatching = !showStatus && !startNew && paidState === "watching";
+  const showAttention = !showStatus && !startNew && paidState === "attention";
+  // The bot and the administrator change this without the page knowing: ask while it can still move on.
+  const unsettled = paidState === "watching" || paidState === "attention" || (!!paidState && !mySlot);
+  useEffect(() => {
+    if (!unsettled) return;
+    const timer = setInterval(() => {
+      // The slot poll already brings in a new booking; this only asks where the payment stands.
+      if (document.visibilityState === "visible") refreshParty(system);
+    }, POLL_PARTY_MS);
+    return () => clearInterval(timer);
+  }, [unsettled, system, refreshParty]);
+  const showAlert = !showStatus && !showWatching && !showAttention && !!alertSub && picked !== "autobook" && !startNew && step === 1;
   const autobook = !!mySlot?.mine?.autobook || showWatching;
 
   // Email is always sent. Telegram is optional, so fetch the stable link when an
@@ -569,7 +589,7 @@ function BookingFlow() {
         refreshParty(system);
         showStep(3);
       }
-      if (err instanceof ApiRequestError && err.code === "payment_held") refreshParty(system);
+      if (err instanceof ApiRequestError && ["payment_held", "already_paid", "active_booking_exists"].includes(err.code)) refreshParty(system);
       if (err instanceof ApiRequestError && err.code === "incomplete_details") {
         showStep(3);
         setShowDetailErrors(true);
@@ -601,7 +621,7 @@ function BookingFlow() {
   if (authLoading) return <BookingFallback />;
 
   const ready = !!data && !!draft && !!effectiveWindow;
-  const inFlow = ready && !showStatus && !showAlert && !showWatching;
+  const inFlow = ready && !showStatus && !showAlert && !showWatching && !showAttention;
   const names = draft?.persons.map((p) => `${p.firstName} ${p.lastName}`.trim()).filter(Boolean).join(", ") ?? "";
   /** A plan's price for the people entered now; the server works out the same from what it saved. */
   const priceFor = (id: PlanId) => {
@@ -635,7 +655,7 @@ function BookingFlow() {
     <div className="mx-auto w-full max-w-5xl px-4 pt-8 pb-28 lg:pb-16">
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start lg:gap-14">
         <div className={`min-w-0 max-w-xl ${inFlow ? "" : "mx-auto"}`}>
-          {!showStatus && !showAlert && !showWatching && (
+          {!showStatus && !showAlert && !showWatching && !showAttention && (
             <ol className="mb-8 grid grid-cols-4 gap-2">
               {([1, 2, 3, 4] as const).map((n) => (
                 <li key={n} aria-current={n === step ? "step" : undefined}>
@@ -705,13 +725,25 @@ function BookingFlow() {
           {ready && showWatching && (
             <WatchingCard
               telegramUrl={telegramUrl}
-              autobook={watching}
+              autobook
               phone={accountPhone}
               onPhoneChange={setAccountPhone}
+              onEdit={() => {
+                setStartNew(true);
+                showStep(2);
+              }}
               onAnother={() => {
                 setStartNew(true);
-                setWatching(false);
                 showStep(1);
+              }}
+            />
+          )}
+
+          {ready && showAttention && (
+            <AttentionCard
+              onEdit={() => {
+                setStartNew(true);
+                showStep(3);
               }}
             />
           )}
@@ -934,6 +966,16 @@ function BookingFlow() {
                   </p>
                 </div>
               )}
+              {plan === "autobook" && paidState && !heldHere && (
+                <div className="mt-3">
+                  <p role="status" className="text-sm font-medium text-ink-2">{t(mySlot ? "autobookExists" : "autobookPaid")}</p>
+                  {(mySlot || paidState === "watching" || paidState === "attention") && (
+                    <button type="button" className="btn btn-ghost mt-3" onClick={() => setStartNew(false)}>
+                      {t("showBooking")}
+                    </button>
+                  )}
+                </div>
+              )}
               {plan === "notify" && alertSub && (
                 <p role="status" className="mt-3 text-sm font-medium text-ink-2">{t("alertsAlready")}</p>
               )}
@@ -949,7 +991,7 @@ function BookingFlow() {
                 onNext={() => void pay()}
                 nextLabel={plans ? t(guest ? "payAccount" : plan === "autobook" ? "payAuto" : "payNotify", { price: formatPrice(planPrice ?? { amountCents: 0 }, t("perMonth")) }) : t("next")}
                 nextBusy={working}
-                nextDisabled={working || !plans || (plan === "notify" && !!alertSub) || !!needsTopUp || (heldHere && plan === "autobook")}
+                nextDisabled={working || !plans || (plan === "notify" && !!alertSub) || !!needsTopUp || (!!paidState && plan === "autobook")}
               />
             </>
           )}
@@ -1245,12 +1287,14 @@ function EmbassyNotice() {
 
 /** Shown after automatic booking is paid but no slot fits yet. */
 function WatchingCard({
+  onEdit,
   onAnother,
   telegramUrl,
   autobook,
   phone,
   onPhoneChange,
 }: {
+  onEdit: () => void;
   onAnother: () => void;
   telegramUrl: string | null;
   autobook: boolean;
@@ -1268,8 +1312,30 @@ function WatchingCard({
       {autobook && telegramUrl && <TelegramConnect url={telegramUrl} label={t("telegramAlso")} note={t("emailAlways")} />}
       <TelegramPhoneField value={phone} onChange={onPhoneChange} />
       <EmbassyNotice />
-      <button type="button" className="btn btn-ghost mt-5 w-full border-accent-line text-accent-line" onClick={onAnother}>
-        {t("bookAnother")}
+      <div className="mt-5 flex gap-3">
+        <button type="button" className="btn btn-ghost flex-1 border-accent-line text-accent-line" onClick={onEdit}>
+          {t("editDetails")}
+        </button>
+        <button type="button" className="btn btn-ghost flex-1 border-accent-line text-accent-line" onClick={onAnother}>
+          {t("bookAnother")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Shown when the bot gave up: the payment stands, and support starts it again from the admin panel. */
+function AttentionCard({ onEdit }: { onEdit: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="text-center">
+      <span className="mx-auto grid size-14 place-items-center rounded-full border-2 border-hot text-hot" aria-hidden="true">
+        <AlertTriangle className="size-7" />
+      </span>
+      <h1 className="mt-4 text-2xl font-semibold text-ink">{t("attentionTitle")}</h1>
+      <p className="mt-2 text-sm text-ink-2">{t("attentionBody")}</p>
+      <button type="button" className="btn btn-primary mt-5 w-full" onClick={onEdit}>
+        {t("editDetails")}
       </button>
     </div>
   );

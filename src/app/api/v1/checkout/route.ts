@@ -1,6 +1,6 @@
 import { MAX_PERSONS, isPlanId, isSystemId, type CheckoutResponse } from "@/lib/types";
 import { groupsFor } from "@/lib/plans";
-import { getRequest, listAlerts, paidPeople, partyStatus } from "@/server/store";
+import { autobookState, getRequest, listAlerts, paidPeople } from "@/server/store";
 import { SLOT_RE, errorJson, handle, json, requireUser, readJson } from "@/server/http";
 import { createCheckout } from "@/server/payments";
 
@@ -30,9 +30,16 @@ export async function POST(request: Request) {
         }
       }
     } else {
-      // The booking already paid for is waiting for its top-up: a second full payment would not help.
-      if (body.plan === "autobook" && (await partyStatus(user.id, body.system)).held) {
+      // One automatic booking at a time: a second full payment would buy nothing.
+      const state = body.plan === "autobook" ? await autobookState(user.id, body.system) : null;
+      if (state === "held") {
         return errorJson(409, "payment_held", "You have already paid for this booking. Pay once more for the extra people, or remove them.");
+      }
+      if (state === "pending" || state === "booked") {
+        return errorJson(409, "active_booking_exists", "You already have a booking for this service. Cancel it before paying for another.");
+      }
+      if (state) {
+        return errorJson(409, "already_paid", "You have already paid for automatic booking for this service. There is nothing more to pay.");
       }
       if (!saved.complete) {
         return errorJson(422, "incomplete_details", "Complete the people and email details for this service before paying.");

@@ -114,7 +114,17 @@ export interface PartyStatus {
   paid: number | null;
   /** Automatic booking was paid for fewer people than are saved, so the bot is waiting. */
   held: boolean;
+  /** Where the automatic booking already paid for stands; null = none, so it can be bought. */
+  autobook: AutobookState | null;
 }
+
+/**
+ * - pending / booked: there is a booking (one whose date has passed still counts until it is cancelled)
+ * - held: paid for fewer people than are saved
+ * - watching: the bot is looking for a time
+ * - attention: the bot stopped and a person has to look at it
+ */
+export type AutobookState = "pending" | "booked" | "held" | "watching" | "attention";
 
 export interface RequestResponse extends Partial<PartyStatus> {
   request: BookingRequest;
@@ -127,7 +137,8 @@ export interface RequestResponse extends Partial<PartyStatus> {
 
 export type BookingStatus = "pending" | "booked" | "released";
 
-export type ReleaseReason = "failed" | "cancelled" | "timed_out" | "slot_gone";
+/** Written by this site and by the Python bots; see lib/release.ts for what each one means to people. */
+export type ReleaseReason = "failed" | "cancelled" | "timed_out" | "slot_gone" | "details_rejected" | "superseded" | "rehearsal";
 
 export interface Booking {
   id: string;
@@ -254,10 +265,14 @@ export interface AdminCustomer {
 
 /** A payment an administrator has to act on. */
 export interface PaymentIssue {
+  /** The Stripe checkout session: finds the payment in Stripe, and names it when settling it here. */
+  sessionId: string;
   email: string;
   system: SystemId;
   plan: PlanId;
-  kind: "held" | "unneeded_topup" | "orphan_topup";
+  kind: "held" | "unneeded_topup" | "refunded_topup" | "orphan_topup" | "duplicate" | "needs_attention";
+  /** What the bot or the embassy site said, where the bot gave up. */
+  detail: string | null;
   /** The Stripe subscription to look for, where there is one. */
   subscriptionId: string | null;
   createdAt: string;
@@ -336,6 +351,8 @@ export interface ConfirmResponse {
   extra?: boolean;
   /** Automatic booking was paid, but more people are saved than the payment covers. */
   held?: boolean;
+  /** Automatic booking was already paid for, so this payment bought nothing and is to be refunded. */
+  duplicate?: boolean;
   /** Automatic booking: how many people the payment covers. */
   people?: number;
   plan: PlanId;

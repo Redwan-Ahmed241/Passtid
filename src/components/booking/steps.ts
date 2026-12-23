@@ -24,7 +24,9 @@ export function goToStep(step: Step): void {
 
 /** Change the step without adding a history entry, for resets and corrections. */
 export function showStep(step: Step): void {
-  window.history.replaceState(window.history.state, "", url(step));
+  // Only our own mark is passed on: Next.js ignores a call that carries its internal state, and the
+  // address would change while the screen stayed on the old step.
+  window.history.replaceState(window.history.state?.[MARK] ? { [MARK]: true } : null, "", url(step));
 }
 
 /** The in-page Back button: the same as the browser's, unless the page was opened part-way through. */

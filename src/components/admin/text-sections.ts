@@ -97,7 +97,7 @@ export const SECTIONS: TextSection[] = [
     title: "After booking",
     about: "Confirmation screens, the queue, and cancelling.",
     href: "/booking",
-    keys: "bookedTitle queueTitle watchingTitle watchingBody bookingNumber refPending nobodyAhead oneAhead manyAhead embassyBefore embassyLink embassyAfter bookAnother cancelBooking leaveQueue keepIt yesCancel nBooked nQueuedNotify nCancelled nFailed whyTimeout whyGone bookFail cancelFail",
+    keys: "bookedTitle queueTitle watchingTitle watchingBody attentionTitle attentionBody editDetails autobookPaid autobookExists showBooking payDuplicate bookingNumber refPending nobodyAhead oneAhead manyAhead embassyBefore embassyLink embassyAfter bookAnother cancelBooking leaveQueue keepIt yesCancel nBooked nQueuedNotify nCancelled nFailed whyTimeout whyGone whyDetails whyFailed bookFail cancelFail",
   },
   {
     id: "book-telegram",
